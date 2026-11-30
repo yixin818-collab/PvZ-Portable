@@ -42,6 +42,8 @@
 #include "../PvzpLib/EffectSystem.h"
 #include "../PvzpLib/PvzpStringFile.h"
 #include "Widget/AchievementsScreen.h"
+#include "Widget/ModMenu.h"
+#include "platform/ios/IOSHaptics.h"
 #include <algorithm>
 #include <format>
 
@@ -645,6 +647,9 @@ bool Plant::IsOnHighGround()
 
 void Plant::SpikeRockTakeDamage()
 {
+	if (ModMenuConfig::gInvinciblePlants && !mApp->IsIZombieLevel())
+		return;
+
 	Reanimation* aBodyReanim = mApp->ReanimationGet(mBodyReanimID);
 
 	SpikeweedAttack();
@@ -944,10 +949,23 @@ void Plant::StarFruitFire()
 
 void Plant::UpdateShooter()
 {
+	if (ModMenuConfig::gFastAttack && mLaunchRate > 0)
+	{
+		int aMaxFastCounter = std::max(10, static_cast<int>(mLaunchRate / 2.5f));
+		if (mLaunchCounter > aMaxFastCounter)
+		{
+			mLaunchCounter = aMaxFastCounter;
+		}
+	}
+
 	mLaunchCounter--;
 	if (mLaunchCounter <= 0)
 	{
 		mLaunchCounter = mLaunchRate - Sexy::Rand(15);
+		if (ModMenuConfig::gFastAttack)
+		{
+			mLaunchCounter = std::max(10, static_cast<int>(mLaunchCounter / 2.5f));
+		}
 
 		if (mSeedType == SeedType::SEED_THREEPEATER)
 		{
@@ -1546,6 +1564,7 @@ void Plant::UpdateSquash()
 			if (mStateCountdown == 5)
 			{
 				DoSquashDamage();
+				IOSHaptics::PlayMedium();
 			}
 
 			if (mStateCountdown == 0)
@@ -2322,6 +2341,9 @@ void Plant::Squish()
 	if (NotOnGround())
 		return;
 
+	if (ModMenuConfig::gInvinciblePlants && !mApp->IsIZombieLevel())
+		return;
+
 	if (!mIsAsleep)
 	{
 		if (mSeedType == SeedType::SEED_CHERRYBOMB || mSeedType == SeedType::SEED_JALAPENO ||
@@ -2406,6 +2428,7 @@ void Plant::UpdateBowling()
 		{
 			mApp->PlayFoley(FoleyType::FOLEY_CHERRYBOMB);
 			mApp->PlaySample(SOUND_BOWLINGIMPACT2);
+			IOSHaptics::PlayHeavy();
 
 			int aDamageRangeFlags = GetDamageRangeFlags(PlantWeapon::WEAPON_PRIMARY) | 32U;
 			mBoard->KillAllZombiesInRadius(mRow, aPosX, aPosY, 90, 1, true, aDamageRangeFlags);
@@ -2418,6 +2441,7 @@ void Plant::UpdateBowling()
 		}
 
 		mApp->PlayFoley(FoleyType::FOLEY_BOWLINGIMPACT);
+		IOSHaptics::PlayMedium();
 		mBoard->ShakeBoard(1, -2);
 
 		if (mSeedType == SeedType::SEED_GIANT_WALLNUT)
@@ -4309,6 +4333,7 @@ void Plant::DoSpecial()
 	{
 		mApp->PlayFoley(FoleyType::FOLEY_CHERRYBOMB);
 		mApp->PlayFoley(FoleyType::FOLEY_JUICY);
+		IOSHaptics::PlayHeavy();
 
 		if (mBoard->KillAllZombiesInRadius(mRow, aPosX, aPosY, 115, 1, true, aDamageRangeFlags) >= 10)
 			ReportAchievement::GiveAchievement(mApp, Explodonator, true);
@@ -4322,6 +4347,7 @@ void Plant::DoSpecial()
 	case SeedType::SEED_DOOMSHROOM:
 	{
 		mApp->PlaySample(SOUND_DOOMSHROOM);
+		IOSHaptics::PlayHeavy();
 
 		mBoard->KillAllZombiesInRadius(mRow, aPosX, aPosY, 250, 3, true, aDamageRangeFlags);
 		KillAllPlantsNearDoom();
@@ -4337,6 +4363,7 @@ void Plant::DoSpecial()
 	{
 		mApp->PlayFoley(FoleyType::FOLEY_JALAPENO_IGNITE);
 		mApp->PlayFoley(FoleyType::FOLEY_JUICY);
+		IOSHaptics::PlayHeavy();
 
 		mBoard->DoFwoosh(mRow);
 		mBoard->ShakeBoard(3, -4);
@@ -4374,6 +4401,7 @@ void Plant::DoSpecial()
 		aPosY = mY + mHeight / 2;
 
 		mApp->PlaySample(SOUND_POTATO_MINE);
+		IOSHaptics::PlayHeavy();
 		if (mBoard->KillAllZombiesInRadius(mRow, aPosX, aPosY, 60, 0, false, aDamageRangeFlags) >= 1)
 			ReportAchievement::GiveAchievement(mApp, Spudow, true);
 

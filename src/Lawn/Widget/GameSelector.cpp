@@ -26,6 +26,7 @@
 #include "ZombatarWidget.h"
 #include "../ZenGarden.h"
 #include "GameSelector.h"
+#include "ModMenu.h"
 #include "../../LawnApp.h"
 #include "AlmanacDialog.h"
 #include "../../Resources.h"
@@ -526,6 +527,13 @@ void GameSelector::SyncProfile(bool theShowLoading)
 		{
 			mPuzzleLocked = true;
 			mSurvivalLocked = true;
+		}
+
+		if (ModMenuConfig::gUnlockAllModes)
+		{
+			mMinigamesLocked = false;
+			mSurvivalLocked = false;
+			mPuzzleLocked = false;
 		}
 	}
 

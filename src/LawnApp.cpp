@@ -58,6 +58,7 @@
 #include "PvzpLib/EffectSystem.h"
 #include "PvzpLib/FilterEffect.h"
 #include "graphics/DisplayLayout.h"
+#include "platform/ios/IOSHaptics.h"
 #include "graphics/Graphics.h"
 #include "PvzpLib/PvzpStringFile.h"
 #include "Lawn/Widget/AlmanacDialog.h"
@@ -66,6 +67,7 @@
 #include "Lawn/System/ReanimationLawn.h"
 #include "Lawn/Widget/ChallengeScreen.h"
 #include "Lawn/Widget/NewOptionsDialog.h"
+#include "Lawn/Widget/ModMenu.h"
 #include "Lawn/Widget/ZombatarTOS.h"
 #include "Lawn/Widget/SeedChooserScreen.h"
 #include "widget/WidgetManager.h"
@@ -212,6 +214,11 @@ LawnApp::~LawnApp()
 	{
 		mWidgetManager->RemoveWidget(mCreditScreen.get());
 	}
+	if (mModMenu)
+	{
+		mWidgetManager->RemoveWidget(mModMenu.get());
+		mModMenu.reset();
+	}
 
 	// Must die before the definition tables and allocators are freed below.
 	mGameSelector.reset();
@@ -322,12 +329,20 @@ void LawnApp::WriteToRegistry()
 		mPlayerInfo->SaveDetails();
 	}
 
+	RegistryWriteBoolean("HapticsEnabled", gHapticsEnabled);
+
 	SexyAppBase::WriteToRegistry();
 }
 
 void LawnApp::ReadFromRegistry()
 {
 	SexyApp::ReadFromRegistry();
+
+	bool aHapticsEnabled = true;
+	if (RegistryReadBoolean("HapticsEnabled", &aHapticsEnabled))
+	{
+		gHapticsEnabled = aHapticsEnabled;
+	}
 }
 
 bool LawnApp::WriteCurrentUserConfig()
@@ -1168,6 +1183,9 @@ void LawnApp::Init()
 	if (mShutdown) // MakeWindow() failed
 		return;
 
+	IOSHaptics::Init();
+	ModMenuConfig::Load();
+
 	if (mRecordingDemoBuffer || mPlayingDemoBuffer)
 		mAppRandSeed = mRandSeed; // demo sessions derive the app-level seed from the recorded one
 
@@ -1593,6 +1611,16 @@ void LawnApp::UpdateFrames()
 		if (mLoadingThreadCompleted && mEffectSystem)
 		{
 			mEffectSystem->ProcessDeleteQueue();
+		}
+
+		if (mLoadingThreadCompleted && mWidgetManager)
+		{
+			if (!mModMenu)
+			{
+				mModMenu = std::make_unique<ModMenu>(this);
+				mWidgetManager->AddWidget(mModMenu.get());
+			}
+			mModMenu->SyncLayoutAndZOrder();
 		}
 
 		SexyApp::UpdateFrames();

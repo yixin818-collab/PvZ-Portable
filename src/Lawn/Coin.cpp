@@ -38,6 +38,9 @@
 #include "../PvzpLib/Reanimator.h"
 #include "../PvzpLib/Attachment.h"
 #include "Widget/AchievementsScreen.h"
+#include "Widget/ModMenu.h"
+#include "platform/ios/IOSHaptics.h"
+#include <cmath>
 
 Coin::Coin()
 {
@@ -742,7 +745,16 @@ void Coin::Update()
 	}
 	else if (!mIsBeingCollected)
 	{
-		UpdateFall();
+		if (ModMenuConfig::gAutoCollect && mApp->mGameScene == GameScenes::SCENE_PLAYING &&
+			mCoinAge >= 25 && (IsSun() || IsMoney()))
+		{
+			PlayCollectSound();
+			Collect();
+		}
+		else
+		{
+			UpdateFall();
+		}
 	}
 	else
 	{
@@ -1391,6 +1403,10 @@ void Coin::MouseDown([[maybe_unused]] int x, [[maybe_unused]] int y, int theClic
 	if (theClickCount >= 0 && !mIsBeingCollected)
 	{
 		PlayCollectSound();
+		if (IsSun() || IsMoney())
+		{
+			IOSHaptics::PlaySelection();
+		}
 		Collect();
 
 		if (mApp->IsFirstTimeAdventureMode() && mBoard->mLevel == 1)
@@ -1426,6 +1442,11 @@ bool Coin::MouseHitTest(int theX, int theY, HitResult* theHitResult)
 	if (mType == CoinType::COIN_SUN)
 	{
 		aExtraClickSize = 15;
+	}
+
+	if ((mApp->mIsTouchInput || PVZP_TARGET_IOS) && (IsSun() || IsMoney()))
+	{
+		aExtraClickSize += static_cast<int>(std::lround((mWidth * 0.5f + aExtraClickSize) * 0.4f));
 	}
 
 	bool aCanHitCoin = true;

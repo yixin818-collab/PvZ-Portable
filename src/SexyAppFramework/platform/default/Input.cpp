@@ -716,6 +716,8 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 				if (!mMouseIn)
 					mMouseIn = true;
 
+				mIsTouchInput = (event.motion.which == SDL_TOUCH_MOUSEID);
+
 				int x = 0, y = 0;
 				RemapWindowEventCoords(this, event.motion.x, event.motion.y, x, y);
 
@@ -729,6 +731,8 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 			{
 				if (!mMouseIn)
 					mMouseIn = true;
+
+				mIsTouchInput = (event.button.which == SDL_TOUCH_MOUSEID);
 
 				int x = 0, y = 0;
 				RemapWindowEventCoords(this, event.button.x, event.button.y, x, y);
@@ -751,6 +755,8 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 			{
 				if (!mMouseIn)
 					mMouseIn = true;
+
+				mIsTouchInput = (event.button.which == SDL_TOUCH_MOUSEID);
 
 				int x = 0, y = 0;
 				RemapWindowEventCoords(this, event.button.x, event.button.y, x, y);

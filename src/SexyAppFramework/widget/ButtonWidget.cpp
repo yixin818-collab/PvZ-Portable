@@ -28,6 +28,7 @@
 #include "WidgetManager.h"
 #include "ButtonListener.h"
 #include "SexyAppBase.h"
+#include "platform/ios/IOSHaptics.h"
 
 using namespace Sexy;
 
@@ -277,6 +278,11 @@ void ButtonWidget::MouseMove(int theX, int theY)
 void ButtonWidget::MouseDown(int theX, int theY, int theBtnNum, int theClickCount)
 {
 	Widget::MouseDown(theX, theY, theBtnNum, theClickCount);
+
+	if (theClickCount > 0 && !mDisabled)
+	{
+		IOSHaptics::PlayLight();
+	}
 
 	mButtonListener->ButtonPress(mId);
 

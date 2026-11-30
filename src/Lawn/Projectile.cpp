@@ -32,6 +32,8 @@
 #include "../PvzpLib/Reanimator.h"
 #include "../PvzpLib/Attachment.h"
 #include "Widget/AchievementsScreen.h"
+#include "Widget/ModMenu.h"
+#include "platform/ios/IOSHaptics.h"
 #include <algorithm>
 
 constinit const ProjectileDefinition gProjectileDefinition[] = {
@@ -614,7 +616,10 @@ void Projectile::UpdateLobMotion()
 		}
 		else
 		{
-			aPlant->mPlantHealth -= GetProjectileDef().mDamage;
+			if (!ModMenuConfig::gInvinciblePlants || mApp->IsIZombieLevel())
+			{
+				aPlant->mPlantHealth -= GetProjectileDef().mDamage;
+			}
 			aPlant->mEatenFlashCountdown = std::max(aPlant->mEatenFlashCountdown, 25);
 			mApp->PlayFoley(FoleyType::FOLEY_SPLAT);
 			Die();
@@ -629,6 +634,7 @@ void Projectile::UpdateLobMotion()
 		if (mBoard->mGargantuarsKillsByCornCob >= 2)
 			ReportAchievement::GiveAchievement(mApp, PopcornParty, true);
 
+		IOSHaptics::PlayHeavy();
 		DoImpact(nullptr);
 	}
 	else

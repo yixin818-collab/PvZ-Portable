@@ -47,6 +47,14 @@ void SexyAppBase::MakeWindow()
 #if (defined(__ANDROID__) && !defined(__TERMUX__)) || PVZP_TARGET_IOS
 		SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
 #endif
+#if PVZP_TARGET_IOS
+		// Defer bottom Home indicator and top system edge gestures so swipes near edges require a second swipe.
+#ifdef SDL_HINT_IOS_HIDE_HOME_INDICATOR
+		SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "1");
+#else
+		SDL_SetHint("SDL_IOS_HIDE_HOME_INDICATOR", "1");
+#endif
+#endif
 
 		if (!SDL_Init(SDL_INIT_VIDEO))
 		{

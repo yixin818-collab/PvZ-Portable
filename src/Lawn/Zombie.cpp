@@ -37,6 +37,7 @@
 #include "System/Zombatar.h"
 #include "System/Music.h"
 #include "Widget/AlmanacDialog.h"
+#include "Widget/ModMenu.h"
 #include "../PvzpLib/PvzpFoley.h"
 #include "../PvzpLib/PvzpDebug.h"
 #include "../PvzpLib/PvzpCommon.h"
@@ -4358,6 +4359,15 @@ void Zombie::Update()
 			}
 			else if (IsOnBoard())
 			{
+				if (ModMenuConfig::gFreezeZombies && !mMindControlled && mZombieType != ZombieType::ZOMBIE_BOSS)
+				{
+					mJustGotShotCounter--;
+					if (mShieldJustGotShotCounter > 0) mShieldJustGotShotCounter--;
+					if (mShieldRecoilCounter > 0) mShieldRecoilCounter--;
+					mX = static_cast<int>(mPosX);
+					mY = static_cast<int>(mPosY);
+					return;
+				}
 				UpdatePlaying();
 			}
 
@@ -7099,6 +7109,12 @@ void Zombie::EatPlant(Plant* thePlant)
 		{
 			mBoard->AddCoin(thePlant->mX, thePlant->mY, CoinType::COIN_SUN, CoinMotion::COIN_MOTION_FROM_PLANT);
 		}
+	}
+
+	if (ModMenuConfig::gInvinciblePlants && !mApp->IsIZombieLevel())
+	{
+		thePlant->mRecentlyEatenCountdown = 50;
+		return;
 	}
 
 	thePlant->mPlantHealth -= DAMAGE_PER_EAT;

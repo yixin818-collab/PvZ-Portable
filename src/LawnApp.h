@@ -50,6 +50,7 @@ class ChallengeScreen;
 class StoreScreen;
 class AlmanacDialog;
 class TypingCheck;
+class ModMenu;
 
 namespace Sexy
 {
@@ -80,6 +81,7 @@ public:
 	std::unique_ptr<AwardScreen>	mAwardScreen;
 	std::unique_ptr<CreditScreen>	mCreditScreen;
 	std::unique_ptr<ChallengeScreen>	mChallengeScreen;
+	std::unique_ptr<ModMenu>		mModMenu;
 	std::unique_ptr<PvzpFoley>		mSoundSystem;
 	std::string						mReferId;
 	std::string						mRegisterLink;

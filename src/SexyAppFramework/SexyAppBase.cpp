@@ -83,6 +83,9 @@
 #include "misc/memmgr.h"
 #include "misc/RegEmu.h"
 
+float gGameSpeedMultiplier = 1.0f;
+bool gHapticsEnabled = true;
+
 using namespace Sexy;
 
 constexpr int DEMO_FILE_ID = 0x42BEEF78;
@@ -233,6 +236,8 @@ SexyAppBase::SexyAppBase()
 	mIsDrawing = false;
 	mLastDrawWasEmpty = false;
 	mLastTimeCheck = 0;
+	mLastTimeCheckNS = 0;
+	mIsTouchInput = false;
 	mUpdateMultiplier = 1;
 	mPaused = false;
 	mFastForwardToUpdateNum = 0;
@@ -426,6 +431,7 @@ SexyAppBase::~SexyAppBase()
 void SexyAppBase::ClearUpdateBacklog(bool relaxForASecond)
 {
 	mLastTimeCheck = static_cast<uint32_t>(SDL_GetTicks());
+	mLastTimeCheckNS = SDL_GetTicksNS();
 	mUpdateFTimeAcc = 0.0;
 
 	if (relaxForASecond)
@@ -2443,19 +2449,21 @@ void SexyAppBase::ProcessSafeDeleteList()
 
 void SexyAppBase::UpdateFTimeAcc()
 {
-	uint32_t aCurTime = static_cast<uint32_t>(SDL_GetTicks());
+	uint64_t aCurTimeNS = SDL_GetTicksNS();
+	uint32_t aCurTime = static_cast<uint32_t>(aCurTimeNS / 1000000ULL);
 
-	if (mLastTimeCheck != 0)
+	if (mLastTimeCheckNS != 0 && aCurTimeNS >= mLastTimeCheckNS)
 	{
-		int aDeltaTime = static_cast<int>(aCurTime - mLastTimeCheck);
+		double aDeltaTimeMs = static_cast<double>(aCurTimeNS - mLastTimeCheckNS) / 1000000.0;
 
-		mUpdateFTimeAcc = std::min(mUpdateFTimeAcc + aDeltaTime, 200.0);
+		mUpdateFTimeAcc = std::min(mUpdateFTimeAcc + aDeltaTimeMs, 200.0);
 
 		if (mRelaxUpdateBacklogCount > 0)
-			mRelaxUpdateBacklogCount = std::max(mRelaxUpdateBacklogCount - aDeltaTime, 0);
+			mRelaxUpdateBacklogCount = std::max(mRelaxUpdateBacklogCount - static_cast<int>(aDeltaTimeMs), 0);
 	}
 
 	mLastTimeCheck = aCurTime;
+	mLastTimeCheckNS = aCurTimeNS;
 }
 
 bool SexyAppBase::Process(bool allowSleep)
@@ -2465,17 +2473,19 @@ bool SexyAppBase::Process(bool allowSleep)
 
 	bool isVSynched = (!mPlayingDemoBuffer) && (mVSyncUpdates) && (!mLastDrawWasEmpty) && (!mVSyncBroken) &&
 		((!mIsPhysWindowed) || (mIsPhysWindowed && mWaitForVSync && !mSoftVSyncWait));
+	const double aSpeedMultiplier = std::clamp(static_cast<double>(gGameSpeedMultiplier), 0.1, 16.0);
+	const double anEffectiveMultiplier = mUpdateMultiplier * aSpeedMultiplier;
 	double aFrameFTime;
 	double anUpdatesPerUpdateF;
 
 	if (mVSyncUpdates)
 	{
-		aFrameFTime = (1000.0 / mSyncRefreshRate) / mUpdateMultiplier;
+		aFrameFTime = (1000.0 / mSyncRefreshRate) / anEffectiveMultiplier;
 		anUpdatesPerUpdateF = static_cast<float>(1000.0 / (mFrameTime * mSyncRefreshRate));
 	}
 	else
 	{
-		aFrameFTime = mFrameTime / mUpdateMultiplier;
+		aFrameFTime = mFrameTime / anEffectiveMultiplier;
 		anUpdatesPerUpdateF = 1.0;
 	}
 
@@ -2551,7 +2561,7 @@ bool SexyAppBase::Process(bool allowSleep)
 	}
 
 	// Make sure we're not paused
-	if ((!mPaused) && (mUpdateMultiplier > 0))
+	if ((!mPaused) && (anEffectiveMultiplier > 0))
 	{
 		uint32_t aStartTime = static_cast<uint32_t>(SDL_GetTicks());
 
@@ -2570,7 +2580,7 @@ bool SexyAppBase::Process(bool allowSleep)
 
 		if (mUpdateAppState == UPDATESTATE_PROCESS_1)
 		{
-			if ((++mNonDrawCount < static_cast<int>(ceil(10 * mUpdateMultiplier))) || (!mLoaded))
+			if ((++mNonDrawCount < static_cast<int>(ceil(10 * anEffectiveMultiplier))) || (!mLoaded))
 			{
 				bool doUpdate = false;
 
@@ -2588,7 +2598,7 @@ bool SexyAppBase::Process(bool allowSleep)
 				{
 					// Do VSyncBroken test.  This test fails if we're in fullscreen and
 					// "don't vsync" has been forced in Advanced settings up Display Properties
-					if ((!mPlayingDemoBuffer) && (mUpdateMultiplier == 1.0))
+					if ((!mPlayingDemoBuffer) && (anEffectiveMultiplier == 1.0))
 					{
 						mVSyncBrokenTestUpdates++;
 						if (mVSyncBrokenTestUpdates >= static_cast<uint32_t>((1000 + mFrameTime - 1) / mFrameTime))
@@ -2669,6 +2679,29 @@ bool SexyAppBase::Process(bool allowSleep)
 
 			mNonDrawCount = 0;
 
+#if PVZP_TARGET_IOS
+			// On iOS ProMotion (up to 120Hz), allow dirty visual updates (such as 120Hz touch drag
+			// previews) to present immediately while fixed game logic remains locked at 100Hz * gGameSpeedMultiplier.
+			if (mHasPendingDraw || (mWidgetManager != nullptr && mWidgetManager->mDirty && !mMinimized && mActive && mLoaded))
+			{
+				DrawDirtyStuff();
+			}
+			else
+			{
+				double aTimeToNextFrameMs = aFrameFTime - mUpdateFTimeAcc;
+				if (aTimeToNextFrameMs > 0.25)
+				{
+					if (!allowSleep)
+						return false;
+
+					// Short sleep cap (~1ms) keeps touch event polling responsive at 120Hz+.
+					++mSleepCount;
+					Uint64 aSleepNS = static_cast<Uint64>(std::min(aTimeToNextFrameMs, 1.0) * 1000000.0);
+					SDL_DelayNS(aSleepNS);
+					aCumSleepTime += 1;
+				}
+			}
+#else
 			if (mHasPendingDraw)
 			{
 				DrawDirtyStuff();
@@ -2692,6 +2725,7 @@ bool SexyAppBase::Process(bool allowSleep)
 					aCumSleepTime += aTimeToNextFrame;
 				}
 			}
+#endif
 		}
 
 		if (mYieldMainThread)

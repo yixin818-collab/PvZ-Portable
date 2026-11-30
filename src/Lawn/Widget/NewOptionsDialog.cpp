@@ -33,6 +33,8 @@
 #include "../../PvzpLib/PvzpFoley.h"
 #include "widget/Slider.h"
 #include "widget/Checkbox.h"
+#include "ModMenu.h"
+#include "platform/ios/IOSHaptics.h"
 #include "../../PvzpLib/PvzpStringFile.h"
 
 using namespace Sexy;
@@ -77,6 +79,7 @@ NewOptionsDialog::NewOptionsDialog(LawnApp* theApp, bool theFromGameSelector) :
 
 	mFullscreenCheckbox = MakeNewCheckbox(NewOptionsDialog::NewOptionsDialog_Fullscreen, this, !theApp->mIsWindowed);
 	mHardwareAccelerationCheckbox = MakeNewCheckbox(NewOptionsDialog::NewOptionsDialog_HardwareAcceleration, this, theApp->Is3DAccelerated());
+	mHapticsCheckbox = MakeNewCheckbox(NewOptionsDialog::NewOptionsDialog_Haptics, this, gHapticsEnabled);
 
 	if (mFromGameSelector)
 	{
@@ -129,6 +132,7 @@ void NewOptionsDialog::AddedToManager(Sexy::WidgetManager* theWidgetManager)
 	AddWidget(mSfxVolumeSlider.get());
 	AddWidget(mHardwareAccelerationCheckbox.get());
 	AddWidget(mFullscreenCheckbox.get());
+	AddWidget(mHapticsCheckbox.get());
 	AddWidget(mBackToGameButton.get());
 }
 
@@ -140,6 +144,7 @@ void NewOptionsDialog::RemovedFromManager(Sexy::WidgetManager* theWidgetManager)
 	RemoveWidget(mSfxVolumeSlider.get());
 	RemoveWidget(mFullscreenCheckbox.get());
 	RemoveWidget(mHardwareAccelerationCheckbox.get());
+	RemoveWidget(mHapticsCheckbox.get());
 	RemoveWidget(mBackToMainButton.get());
 	RemoveWidget(mBackToGameButton.get());
 	RemoveWidget(mRestartButton.get());
@@ -148,13 +153,14 @@ void NewOptionsDialog::RemovedFromManager(Sexy::WidgetManager* theWidgetManager)
 void NewOptionsDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 {
 	Dialog::Resize(theX, theY, theWidth, theHeight);
-	mMusicVolumeSlider->Resize(199, 116, 135, 40);
-	mSfxVolumeSlider->Resize(199, 143, 135, 40);
-	mHardwareAccelerationCheckbox->Resize(283, 175, 46, 45);
-	mFullscreenCheckbox->Resize(284, 206, 46, 45);
-	mAlmanacButton->Resize(107, 241, 209, 46);
-	mRestartButton->Resize(mAlmanacButton->mX, mAlmanacButton->mY + 43, 209, 46);
-	mBackToMainButton->Resize(mRestartButton->mX, mRestartButton->mY + 43, 209, 46);
+	mMusicVolumeSlider->Resize(199, 108, 135, 40);
+	mSfxVolumeSlider->Resize(199, 134, 135, 40);
+	mHardwareAccelerationCheckbox->Resize(283, 162, 46, 45);
+	mFullscreenCheckbox->Resize(284, 188, 46, 45);
+	mHapticsCheckbox->Resize(284, 214, 46, 45);
+	mAlmanacButton->Resize(107, 246, 209, 46);
+	mRestartButton->Resize(mAlmanacButton->mX, mAlmanacButton->mY + 41, 209, 46);
+	mBackToMainButton->Resize(mRestartButton->mX, mRestartButton->mY + 41, 209, 46);
 	mBackToGameButton->Resize(30, 381, mBackToGameButton->mWidth, mBackToGameButton->mHeight);
 
 	if (mFromGameSelector)
@@ -163,11 +169,12 @@ void NewOptionsDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 		mSfxVolumeSlider->mY += 10;
 		mHardwareAccelerationCheckbox->mY += 15;
 		mFullscreenCheckbox->mY += 20;
+		mHapticsCheckbox->mY += 25;
 	}
 
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN || mApp->mGameMode == GameMode::GAMEMODE_TREE_OF_WISDOM)
 	{
-		mAlmanacButton->mY += 43;
+		mAlmanacButton->mY += 41;
 	}
 }
 
@@ -179,12 +186,14 @@ void NewOptionsDialog::Draw(Sexy::Graphics* g)
 	int aSfxOffset = 0;
 	int a3DAccelOffset = 0;
 	int aFullScreenOffset = 0;
+	int aHapticsOffset = 0;
 	if (mFromGameSelector)
 	{
 		aMusicOffset = 5;
 		aSfxOffset = 10;
 		a3DAccelOffset = 15;
 		aFullScreenOffset = 20;
+		aHapticsOffset = 25;
 	}
 	Sexy::Color aTextColor(107, 109, 145);
 
@@ -193,10 +202,11 @@ void NewOptionsDialog::Draw(Sexy::Graphics* g)
 	float aFontScale = static_cast<float>(mApp->GetDouble("OPTION_DLG_LABEL_FONT_SCALE", 1.0));
 	if (aFontScale != 1.0f)
 		g->SetScale(aFontScale, aFontScale, 0.0f, 0.0f);
-	PvzpDrawString(g, mApp->GetString("OPTIONS_MUSIC_LABEL", "Music"), aSliderLabelsX, 140 + aMusicOffset, FONT_DWARVENTODCRAFT18, aTextColor, DrawStringJustification::DS_ALIGN_RIGHT);
-	PvzpDrawString(g, mApp->GetString("OPTIONS_SOUNDFX", "Sound FX"), aSliderLabelsX, 167 + aSfxOffset, FONT_DWARVENTODCRAFT18, aTextColor, DrawStringJustification::DS_ALIGN_RIGHT);
-	PvzpDrawString(g, mApp->GetString("OPTIONS_3D_ACCELERATION", "3D Acceleration"), aCheckboxLabelsX, 197 + a3DAccelOffset, FONT_DWARVENTODCRAFT18, aTextColor, DrawStringJustification::DS_ALIGN_RIGHT);
-	PvzpDrawString(g, mApp->GetString("OPTIONS_FULL_SCREEN", "Full Screen"), aCheckboxLabelsX, 229 + aFullScreenOffset, FONT_DWARVENTODCRAFT18, aTextColor, DrawStringJustification::DS_ALIGN_RIGHT);
+	PvzpDrawString(g, mApp->GetString("OPTIONS_MUSIC_LABEL", "Music"), aSliderLabelsX, 132 + aMusicOffset, FONT_DWARVENTODCRAFT18, aTextColor, DrawStringJustification::DS_ALIGN_RIGHT);
+	PvzpDrawString(g, mApp->GetString("OPTIONS_SOUNDFX", "Sound FX"), aSliderLabelsX, 158 + aSfxOffset, FONT_DWARVENTODCRAFT18, aTextColor, DrawStringJustification::DS_ALIGN_RIGHT);
+	PvzpDrawString(g, mApp->GetString("OPTIONS_3D_ACCELERATION", "3D Acceleration"), aCheckboxLabelsX, 184 + a3DAccelOffset, FONT_DWARVENTODCRAFT18, aTextColor, DrawStringJustification::DS_ALIGN_RIGHT);
+	PvzpDrawString(g, mApp->GetString("OPTIONS_FULL_SCREEN", "Full Screen"), aCheckboxLabelsX, 210 + aFullScreenOffset, FONT_DWARVENTODCRAFT18, aTextColor, DrawStringJustification::DS_ALIGN_RIGHT);
+	PvzpDrawString(g, "Haptics", aCheckboxLabelsX, 236 + aHapticsOffset, FONT_DWARVENTODCRAFT18, aTextColor, DrawStringJustification::DS_ALIGN_RIGHT);
 	if (aFontScale != 1.0f)
 		g->SetScale(1.0f, 1.0f, 0.0f, 0.0f);
 }
@@ -276,6 +286,16 @@ void NewOptionsDialog::CheckboxChecked(int theId, bool checked)
 					Dialog::BUTTONS_FOOTER
 				);
 			}
+		}
+		break;
+
+	case NewOptionsDialog::NewOptionsDialog_Haptics:
+		gHapticsEnabled = checked;
+		mApp->RegistryWriteBoolean("HapticsEnabled", gHapticsEnabled);
+		ModMenuConfig::Save();
+		if (checked)
+		{
+			IOSHaptics::PlayLight();
 		}
 		break;
 	}

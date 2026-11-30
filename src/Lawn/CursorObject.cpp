@@ -67,8 +67,11 @@ void CursorObject::Update()
 	}
 
 	mVisible = true;
-	mX = mApp->mWidgetManager->mLastMouseX - 25;
-	mY = mApp->mWidgetManager->mLastMouseY - 35;
+	int aAimX = mApp->mWidgetManager->mLastMouseX - mBoard->mX;
+	int aAimY = mApp->mWidgetManager->mLastMouseY - mBoard->mY;
+	mBoard->ApplyTouchDragOffset(aAimX, aAimY);
+	mX = aAimX - 25;
+	mY = aAimY - 35;
 }
 
 void CursorObject::Die()
@@ -244,8 +247,9 @@ void CursorPreview::Update()
 	}
 
 	SeedType aSeedType = mBoard->GetSeedTypeInCursor();
-	int aMouseX = mApp->mWidgetManager->mLastMouseX;
-	int aMouseY = mApp->mWidgetManager->mLastMouseY;
+	int aMouseX = mApp->mWidgetManager->mLastMouseX - mBoard->mX;
+	int aMouseY = mApp->mWidgetManager->mLastMouseY - mBoard->mY;
+	mBoard->ApplyTouchDragOffset(aMouseX, aMouseY);
 	mGridX = mBoard->PlantingPixelToGridX(aMouseX, aMouseY, aSeedType);
 	mGridY = mBoard->PlantingPixelToGridY(aMouseX, aMouseY, aSeedType);
 	if (mGridX >= 0 && mGridX < MAX_GRID_SIZE_X && mGridY >= 0 && mGridY <= MAX_GRID_SIZE_Y)

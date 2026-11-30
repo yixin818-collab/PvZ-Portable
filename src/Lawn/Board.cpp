@@ -50,6 +50,7 @@
 #include "../PvzpLib/EffectSystem.h"
 #include "../PvzpLib/PvzpStringFile.h"
 #include "graphics/DisplayLayout.h"
+#include "platform/ios/IOSHaptics.h"
 #include "graphics/ImageFont.h"
 #include "sound/SoundManager.h"
 #include "widget/ButtonWidget.h"
@@ -60,9 +61,12 @@
 //#define SEXY_PERF_ENABLED
 #include "misc/PerfTimer.h"
 #include "Widget/AchievementsScreen.h"
+#include "Widget/ModMenu.h"
 
 constexpr const int ZOMBIE_COUNTDOWN_FIRST_WAVE = 1800;
 constexpr const int ZOMBIE_COUNTDOWN = 2500;
+constexpr const int TOUCH_DRAG_THRESHOLD = 14;
+constexpr const int TOUCH_DRAG_OFFSET_Y = 35;
 constexpr const int ZOMBIE_COUNTDOWN_RANGE = 600;
 constexpr const int ZOMBIE_COUNTDOWN_BEFORE_FLAG = 4500;
 constexpr const int ZOMBIE_COUNTDOWN_BEFORE_REPICK = 5499;
@@ -2199,22 +2203,26 @@ void Board::GetPlantsOnLawn(int theGridX, int theGridY, PlantsOnLawn* thePlantOn
 
 		if (Plant::IsFlying(aSeedType))
 		{
-			PVZP_ASSERT(!thePlantOnLawn->mFlyingPlant);
+			if (!ModMenuConfig::gFreeOverlapPlanting)
+				PVZP_ASSERT(!thePlantOnLawn->mFlyingPlant);
 			thePlantOnLawn->mFlyingPlant = aPlant;
 		}
 		else if (aSeedType == SeedType::SEED_FLOWERPOT || (aSeedType == SeedType::SEED_LILYPAD && mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN))
 		{
-			PVZP_ASSERT(!thePlantOnLawn->mUnderPlant);
+			if (!ModMenuConfig::gFreeOverlapPlanting)
+				PVZP_ASSERT(!thePlantOnLawn->mUnderPlant);
 			thePlantOnLawn->mUnderPlant = aPlant;
 		}
 		else if (aSeedType == SeedType::SEED_PUMPKINSHELL)
 		{
-			PVZP_ASSERT(!thePlantOnLawn->mPumpkinPlant);
+			if (!ModMenuConfig::gFreeOverlapPlanting)
+				PVZP_ASSERT(!thePlantOnLawn->mPumpkinPlant);
 			thePlantOnLawn->mPumpkinPlant = aPlant;
 		}
 		else
 		{
-			PVZP_ASSERT(!thePlantOnLawn->mNormalPlant);
+			if (!ModMenuConfig::gFreeOverlapPlanting)
+				PVZP_ASSERT(!thePlantOnLawn->mNormalPlant);
 			thePlantOnLawn->mNormalPlant = aPlant;
 		}
 	}
@@ -2707,6 +2715,18 @@ PlantingReason Board::CanPlantAt(int theGridX, int theGridY, SeedType theSeedTyp
 		return PlantingReason::PLANTING_NOT_HERE;
 	}
 
+	if (ModMenuConfig::gFreeOverlapPlanting &&
+		mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN &&
+		!Challenge::IsZombieSeedType(theSeedType))
+	{
+		int aMaxRows = StageHas6Rows() ? 6 : 5;
+		if (theGridY >= aMaxRows)
+			return PlantingReason::PLANTING_NOT_HERE;
+		if (theSeedType == SeedType::SEED_COBCANNON && theGridX >= MAX_GRID_SIZE_X - 1)
+			return PlantingReason::PLANTING_NOT_HERE;
+		return PlantingReason::PLANTING_OK;
+	}
+
 	PlantingReason aReason = mChallenge->CanPlantAt(theGridX, theGridY, theSeedType);
 	if (aReason != PlantingReason::PLANTING_OK || Challenge::IsZombieSeedType(theSeedType))
 	{
@@ -3015,6 +3035,120 @@ void Board::UpdateCursor(const HitResult* theHitResult)
 	}
 }
 
+bool Board::IsTouchDraggingPlantOrShovel() const
+{
+	if (!mTouchDragMoved || mCursorObject == nullptr)
+		return false;
+
+	if (mTouchDragMode == TouchDragMode::PLANT)
+	{
+		return mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_BANK ||
+			mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_USABLE_COIN ||
+			mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_GLOVE ||
+			mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_DUPLICATOR ||
+			mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_WHEEL_BARROW;
+	}
+
+	if (mTouchDragMode == TouchDragMode::SHOVEL)
+	{
+		return mCursorObject->mCursorType == CursorType::CURSOR_TYPE_SHOVEL;
+	}
+
+	return false;
+}
+
+void Board::ApplyTouchDragOffset(int& theX, int& theY) const
+{
+	(void)theX;
+	if (IsTouchDraggingPlantOrShovel())
+	{
+		theY -= TOUCH_DRAG_OFFSET_Y;
+	}
+}
+
+bool Board::CollectCoinsAt(int theX, int theY)
+{
+	if (mPaused || mApp->mGameScene != GameScenes::SCENE_PLAYING)
+		return false;
+
+	bool aCollectedAny = false;
+	for (Coin* aCoin : mCoins)
+	{
+		if (aCoin->mDead || aCoin->mIsBeingCollected)
+			continue;
+
+		if (!aCoin->IsSun() && !aCoin->IsMoney())
+			continue;
+
+		HitResult aHitResult;
+		if (aCoin->MouseHitTest(theX, theY, &aHitResult))
+		{
+			aCoin->MouseDown(theX, theY, 1);
+			aCollectedAny = true;
+		}
+	}
+	return aCollectedAny;
+}
+
+void Board::DrawTouchDragHighlight(Graphics* g)
+{
+	if (!IsTouchDraggingPlantOrShovel() || mPaused || mApp->mGameScene != GameScenes::SCENE_PLAYING)
+		return;
+
+	int aAimX = mApp->mWidgetManager->mLastMouseX - mX;
+	int aAimY = mApp->mWidgetManager->mLastMouseY - mY;
+	ApplyTouchDragOffset(aAimX, aAimY);
+
+	const int aMaxRows = StageHas6Rows() ? 6 : 5;
+	const int aTileW = 80;
+	const int aTileH = StageHas6Rows() ? 85 : 100;
+
+	if (mTouchDragMode == TouchDragMode::PLANT)
+	{
+		SeedType aSeedType = GetSeedTypeInCursor();
+		if (aSeedType == SeedType::SEED_NONE)
+			return;
+
+		int aGridX = PlantingPixelToGridX(aAimX, aAimY, aSeedType);
+		int aGridY = PlantingPixelToGridY(aAimX, aAimY, aSeedType);
+		if (aGridX < 0 || aGridX >= MAX_GRID_SIZE_X || aGridY < 0 || aGridY >= aMaxRows)
+			return;
+
+		int aTileX = GridToPixelX(aGridX, aGridY);
+		int aTileY = GridToPixelY(aGridX, aGridY);
+		bool aCanPlant = (CanPlantAt(aGridX, aGridY, aSeedType) == PlantingReason::PLANTING_OK);
+
+		Color aFillColor = aCanPlant ? Color(80, 255, 110, 72) : Color(255, 80, 80, 48);
+		Color aBorderColor = aCanPlant ? Color(235, 255, 235, 210) : Color(255, 120, 120, 150);
+
+		g->SetColor(aFillColor);
+		g->FillRect(aTileX, aTileY, aTileW, aTileH);
+		g->SetColor(aBorderColor);
+		g->DrawRect(aTileX, aTileY, aTileW - 1, aTileH - 1);
+		g->DrawRect(aTileX + 1, aTileY + 1, aTileW - 3, aTileH - 3);
+	}
+	else if (mTouchDragMode == TouchDragMode::SHOVEL)
+	{
+		Plant* aTargetPlant = ToolHitTest(aAimX, aAimY);
+		int aGridX = aTargetPlant ? aTargetPlant->mPlantCol : PixelToGridX(aAimX, aAimY);
+		int aGridY = aTargetPlant ? aTargetPlant->mRow : PixelToGridY(aAimX, aAimY);
+		if (aGridX < 0 || aGridX >= MAX_GRID_SIZE_X || aGridY < 0 || aGridY >= aMaxRows)
+			return;
+
+		int aTileX = GridToPixelX(aGridX, aGridY);
+		int aTileY = GridToPixelY(aGridX, aGridY);
+
+		Color aFillColor = aTargetPlant ? Color(255, 55, 55, 105) : Color(255, 65, 65, 50);
+		Color aBorderColor = aTargetPlant ? Color(255, 110, 110, 230) : Color(255, 110, 110, 145);
+
+		g->SetColor(aFillColor);
+		g->FillRect(aTileX, aTileY, aTileW, aTileH);
+		g->SetColor(aBorderColor);
+		g->DrawRect(aTileX, aTileY, aTileW - 1, aTileH - 1);
+		g->DrawRect(aTileX + 1, aTileY + 1, aTileW - 3, aTileH - 3);
+	}
+}
+
 void Board::MouseMove(int x, int y)
 {
 	Widget::MouseMove(x, y);
@@ -3025,6 +3159,54 @@ void Board::MouseDrag(int x, int y)
 {
 	Widget::MouseDrag(x, y);
 	mChallenge->MouseMove(x, y);
+
+	if (mTouchDragMode == TouchDragMode::NONE)
+		return;
+
+	mTouchDragX = x;
+	mTouchDragY = y;
+
+	int aDx = x - mTouchDownX;
+	int aDy = y - mTouchDownY;
+	if (!mTouchDragMoved && (aDx * aDx + aDy * aDy >= TOUCH_DRAG_THRESHOLD * TOUCH_DRAG_THRESHOLD))
+	{
+		mTouchDragMoved = true;
+	}
+
+	if (mTouchDragMode == TouchDragMode::PLANT)
+	{
+		if (!IsPlantInCursor())
+		{
+			mTouchDragMode = TouchDragMode::NONE;
+			mTouchDragMoved = false;
+			return;
+		}
+		mCursorObject->Update();
+		mCursorPreview->Update();
+		MarkDirty();
+	}
+	else if (mTouchDragMode == TouchDragMode::SHOVEL)
+	{
+		if (mCursorObject->mCursorType != CursorType::CURSOR_TYPE_SHOVEL)
+		{
+			mTouchDragMode = TouchDragMode::NONE;
+			mTouchDragMoved = false;
+			return;
+		}
+		mCursorObject->Update();
+		UpdateMousePosition();
+		MarkDirty();
+	}
+	else if (mTouchDragMode == TouchDragMode::SWIPE_COLLECT)
+	{
+		if (mCursorObject->mCursorType == CursorType::CURSOR_TYPE_NORMAL)
+		{
+			if (CollectCoinsAt(x, y))
+			{
+				MarkDirty();
+			}
+		}
+	}
 }
 
 Zombie* Board::ZombieHitTest(int theMouseX, int theMouseY)
@@ -3167,7 +3349,19 @@ void Board::UpdateMousePosition()
 		mCursorObject->mCursorType == CursorType::CURSOR_TYPE_MONEY_SIGN ||
 		(mCursorObject->mCursorType == CursorType::CURSOR_TYPE_WHEEELBARROW && !mApp->mZenGarden->GetPottedPlantInWheelbarrow()))
 	{
-		HighlightPlantsForMouse(aMouseX, aMouseY, &aHitResult);
+		int aToolX = aMouseX;
+		int aToolY = aMouseY;
+		if (mCursorObject->mCursorType == CursorType::CURSOR_TYPE_SHOVEL && IsTouchDraggingPlantOrShovel())
+		{
+			ApplyTouchDragOffset(aToolX, aToolY);
+			HitResult aShovelHit;
+			MouseHitTest(aToolX, aToolY, &aShovelHit);
+			HighlightPlantsForMouse(aToolX, aToolY, &aShovelHit);
+		}
+		else
+		{
+			HighlightPlantsForMouse(aMouseX, aMouseY, &aHitResult);
+		}
 		return;
 	}
 
@@ -3801,46 +3995,49 @@ void Board::MouseDownWithPlant(int x, int y, int theClickCount)
 	GetPlantsOnLawn(aGridX, aGridY, &aPlantOnLawn);
 	Plant* aNormalPlant = aPlantOnLawn.mNormalPlant;
 	Plant* aPumpkinPlant = aPlantOnLawn.mPumpkinPlant;
-	if (aNormalPlant && aNormalPlant->IsUpgradableTo(aPlantingSeedType))
+	if (!ModMenuConfig::gFreeOverlapPlanting)
 	{
-		if (aPlantingSeedType == SeedType::SEED_GLOOMSHROOM)
+		if (aNormalPlant && aNormalPlant->IsUpgradableTo(aPlantingSeedType))
 		{
-			aIsAwake = !aNormalPlant->mIsAsleep;
-			aWakeUpCounter = aNormalPlant->mWakeUpCounter;
-		}
-		aNormalPlant->Die();
-	}
-	if ((aPlantingSeedType == SeedType::SEED_WALLNUT || aPlantingSeedType == SeedType::SEED_TALLNUT) && aNormalPlant)
-	{
-		if (aNormalPlant->mSeedType == aPlantingSeedType)
-		{
+			if (aPlantingSeedType == SeedType::SEED_GLOOMSHROOM)
+			{
+				aIsAwake = !aNormalPlant->mIsAsleep;
+				aWakeUpCounter = aNormalPlant->mWakeUpCounter;
+			}
 			aNormalPlant->Die();
 		}
-	}
-	if (aPlantingSeedType == SeedType::SEED_PUMPKINSHELL && aPumpkinPlant)
-	{
-		if (aPumpkinPlant->mSeedType == SeedType::SEED_PUMPKINSHELL)
+		if ((aPlantingSeedType == SeedType::SEED_WALLNUT || aPlantingSeedType == SeedType::SEED_TALLNUT) && aNormalPlant)
 		{
-			aPumpkinPlant->Die();
+			if (aNormalPlant->mSeedType == aPlantingSeedType)
+			{
+				aNormalPlant->Die();
+			}
 		}
-	}
-	if (aPlantingSeedType == SeedType::SEED_COBCANNON)
-	{
-		Plant* aRightPlant = GetTopPlantAt(aGridX + 1, aGridY, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION);
-		if (aRightPlant)
+		if (aPlantingSeedType == SeedType::SEED_PUMPKINSHELL && aPumpkinPlant)
 		{
-			aRightPlant->Die();
+			if (aPumpkinPlant->mSeedType == SeedType::SEED_PUMPKINSHELL)
+			{
+				aPumpkinPlant->Die();
+			}
 		}
-	}
-	if (aPlantingSeedType == SeedType::SEED_CATTAIL)
-	{
-		if (aPlantOnLawn.mUnderPlant)
+		if (aPlantingSeedType == SeedType::SEED_COBCANNON)
 		{
-			aPlantOnLawn.mUnderPlant->Die();
+			Plant* aRightPlant = GetTopPlantAt(aGridX + 1, aGridY, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION);
+			if (aRightPlant)
+			{
+				aRightPlant->Die();
+			}
 		}
-		if (aNormalPlant)
+		if (aPlantingSeedType == SeedType::SEED_CATTAIL)
 		{
-			aNormalPlant->Die();
+			if (aPlantOnLawn.mUnderPlant)
+			{
+				aPlantOnLawn.mUnderPlant->Die();
+			}
+			if (aNormalPlant)
+			{
+				aNormalPlant->Die();
+			}
 		}
 	}
 
@@ -3961,6 +4158,7 @@ void Board::MouseDownWithPlant(int x, int y, int theClickCount)
 		mApp->PlaySample(Sexy::SOUND_BOWLING);
 	}
 
+	IOSHaptics::PlayMedium();
 	ClearCursor();
 }
 
@@ -4022,6 +4220,7 @@ void Board::MouseDownWithTool(int x, int y, int theClickCount, CursorType theCur
 	else if (theCursorType == CursorType::CURSOR_TYPE_SHOVEL)
 	{
 		mApp->PlayFoley(FoleyType::FOLEY_USE_SHOVEL);
+		IOSHaptics::PlayMedium();
 		mPlantsShoveled++;
 		aPlant->Die();
 
@@ -4377,6 +4576,13 @@ void Board::PickUpTool(GameObjectType theObjectType)
 
 void Board::MouseDown(int x, int y, int theClickCount)
 {
+	mTouchDragMode = TouchDragMode::NONE;
+	mTouchDragMoved = false;
+	mTouchDownX = x;
+	mTouchDownY = y;
+	mTouchDragX = x;
+	mTouchDragY = y;
+
 	UpdateMousePosition();
 	Widget::MouseDown(x, y, theClickCount);
 	mIgnoreMouseUp = !CanInteractWithBoardButtons();
@@ -4388,12 +4594,16 @@ void Board::MouseDown(int x, int y, int theClickCount)
 	if (mChallenge->MouseDown(x, y, theClickCount, &aHitResult))
 		return;
 
+	bool aOverBoardUIButton = false;
 	if (mMenuButton->IsMouseOver() && CanInteractWithBoardButtons() && theClickCount > 0)
 	{
+		aOverBoardUIButton = true;
 		mApp->PlaySample(Sexy::SOUND_GRAVEBUTTON);
+		IOSHaptics::PlayLight();
 	}
 	else if (mStoreButton && mStoreButton->IsMouseOver() && CanInteractWithBoardButtons() && theClickCount > 0)
 	{
+		aOverBoardUIButton = true;
 		if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN || mApp->mGameMode == GameMode::GAMEMODE_TREE_OF_WISDOM)
 		{
 			mApp->PlaySample(Sexy::SOUND_TAP);
@@ -4402,6 +4612,7 @@ void Board::MouseDown(int x, int y, int theClickCount)
 		{
 			mApp->PlaySample(Sexy::SOUND_GRAVEBUTTON);
 		}
+		IOSHaptics::PlayLight();
 	}
 
 	if (mApp->mGameScene == GameScenes::SCENE_LEVEL_INTRO && mApp->mSeedChooserScreen)
@@ -4444,9 +4655,19 @@ void Board::MouseDown(int x, int y, int theClickCount)
 		{
 			aCoin->MouseDown(x, y, theClickCount);
 		}
+		if (!aOverBoardUIButton && theClickCount > 0 && !mPaused &&
+			mApp->mGameScene == GameScenes::SCENE_PLAYING &&
+			mCursorObject->mCursorType == CursorType::CURSOR_TYPE_NORMAL &&
+			mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_BEGHOULED &&
+			mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_BEGHOULED_TWIST)
+		{
+			mTouchDragMode = TouchDragMode::SWIPE_COLLECT;
+		}
 		UpdateCursor();
 		return;
 	}
+
+	const bool aEnableTouchGestures = (theClickCount > 0) && (mApp->mIsTouchInput || PVZP_TARGET_IOS);
 
 	if (aCursor == CursorType::CURSOR_TYPE_SHOVEL ||
 		aCursor == CursorType::CURSOR_TYPE_WATERING_CAN ||
@@ -4473,6 +4694,10 @@ void Board::MouseDown(int x, int y, int theClickCount)
 			if (!mPaused)
 			{
 				((SeedPacket*)aHitResult.mObject)->MouseDown(x, y, theClickCount);
+				if (aEnableTouchGestures && IsPlantInCursor())
+				{
+					mTouchDragMode = TouchDragMode::PLANT;
+				}
 			}
 			break;
 		case GameObjectType::OBJECT_TYPE_NEXT_GARDEN:
@@ -4485,6 +4710,7 @@ void Board::MouseDown(int x, int y, int theClickCount)
 				mChallenge->TreeOfWisdomNextGarden();
 			}
 			mApp->PlaySample(Sexy::SOUND_TAP);
+			IOSHaptics::PlayLight();
 			break;
 		case GameObjectType::OBJECT_TYPE_SHOVEL:
 		case GameObjectType::OBJECT_TYPE_WATERING_CAN:
@@ -4497,12 +4723,29 @@ void Board::MouseDown(int x, int y, int theClickCount)
 		case GameObjectType::OBJECT_TYPE_WHEELBARROW:
 		case GameObjectType::OBJECT_TYPE_TREE_FOOD:
 			PickUpTool(aHitResult.mObjectType);
+			IOSHaptics::PlayLight();
+			if (aEnableTouchGestures && mCursorObject->mCursorType == CursorType::CURSOR_TYPE_SHOVEL)
+			{
+				mTouchDragMode = TouchDragMode::SHOVEL;
+			}
 			break;
 		case GameObjectType::OBJECT_TYPE_PLANT:
 			((Plant*)aHitResult.mObject)->MouseDown(x, y, theClickCount);
 			break;
 		default:
 			break;
+		}
+
+		// Priority: UI buttons > drag plant/shovel > swipe collect.
+		// Start swipe-collect only when not over UI buttons and nothing (plant/shovel/cobcannon) is held.
+		if (!aOverBoardUIButton && theClickCount > 0 && !mPaused &&
+			mApp->mGameScene == GameScenes::SCENE_PLAYING &&
+			mTouchDragMode == TouchDragMode::NONE &&
+			mCursorObject->mCursorType == CursorType::CURSOR_TYPE_NORMAL &&
+			mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_BEGHOULED &&
+			mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_BEGHOULED_TWIST)
+		{
+			mTouchDragMode = TouchDragMode::SWIPE_COLLECT;
 		}
 	}
 
@@ -4511,6 +4754,9 @@ void Board::MouseDown(int x, int y, int theClickCount)
 
 void Board::ClearCursor()
 {
+	mTouchDragMode = TouchDragMode::NONE;
+	mTouchDragMoved = false;
+
 	if (mAdvice->mDuration > 0)
 	{
 		if (mHelpIndex == AdviceType::ADVICE_PLANT_GRAVEBUSTERS_ON_GRAVES ||
@@ -4596,6 +4842,88 @@ bool Board::CanInteractWithBoardButtons()
 void Board::MouseUp(int x, int y, int theClickCount)
 {
 	Widget::MouseUp(x, y, theClickCount);
+
+	TouchDragMode aDragMode = mTouchDragMode;
+	bool aWasDragged = mTouchDragMoved;
+	mTouchDragMode = TouchDragMode::NONE;
+	mTouchDragMoved = false;
+
+	if (aWasDragged && theClickCount > 0 && !mPaused && mApp->mGameScene == GameScenes::SCENE_PLAYING)
+	{
+		if (aDragMode == TouchDragMode::PLANT && IsPlantInCursor())
+		{
+			mIgnoreMouseUp = false;
+			int aDropX = x;
+			int aDropY = y - TOUCH_DRAG_OFFSET_Y;
+
+			bool aInSeedBankOrTop = (mSeedBank && y < mSeedBank->mY + mSeedBank->mHeight) || GetShovelButtonRect().Contains(x, y);
+			if (aInSeedBankOrTop)
+			{
+				RefreshSeedPacketFromCursor();
+				mApp->PlayFoley(FoleyType::FOLEY_DROP);
+				UpdateCursor();
+				MarkDirty();
+				return;
+			}
+
+			if (mApp->IsIZombieLevel())
+			{
+				mChallenge->IZombieMouseDownWithZombie(aDropX, aDropY, 1);
+				if (IsPlantInCursor())
+				{
+					RefreshSeedPacketFromCursor();
+					mApp->PlayFoley(FoleyType::FOLEY_DROP);
+				}
+				else
+				{
+					IOSHaptics::PlayMedium();
+				}
+				UpdateCursor();
+				MarkDirty();
+				return;
+			}
+
+			SeedType aSeedType = GetSeedTypeInCursor();
+			int aGridX = PlantingPixelToGridX(aDropX, aDropY, aSeedType);
+			int aGridY = PlantingPixelToGridY(aDropX, aDropY, aSeedType);
+			int aMaxRows = StageHas6Rows() ? 6 : 5;
+
+			if (aGridX >= 0 && aGridX < MAX_GRID_SIZE_X && aGridY >= 0 && aGridY < aMaxRows &&
+				CanPlantAt(aGridX, aGridY, aSeedType) == PlantingReason::PLANTING_OK)
+			{
+				MouseDownWithPlant(aDropX, aDropY, 1);
+			}
+			else
+			{
+				RefreshSeedPacketFromCursor();
+				mApp->PlayFoley(FoleyType::FOLEY_DROP);
+			}
+			UpdateCursor();
+			MarkDirty();
+			return;
+		}
+		else if (aDragMode == TouchDragMode::SHOVEL && mCursorObject->mCursorType == CursorType::CURSOR_TYPE_SHOVEL)
+		{
+			mIgnoreMouseUp = false;
+			int aDropX = x;
+			int aDropY = y - TOUCH_DRAG_OFFSET_Y;
+
+			bool aInCancelArea = (mSeedBank && y < mSeedBank->mY + mSeedBank->mHeight) || GetShovelButtonRect().Contains(x, y);
+			if (aInCancelArea)
+			{
+				ClearCursor();
+				mApp->PlayFoley(FoleyType::FOLEY_DROP);
+			}
+			else
+			{
+				MouseDownWithTool(aDropX, aDropY, 1, CursorType::CURSOR_TYPE_SHOVEL);
+			}
+			UpdateCursor();
+			MarkDirty();
+			return;
+		}
+	}
+
 	if (mIgnoreMouseUp)
 	{
 		mIgnoreMouseUp = false;
@@ -7500,6 +7828,11 @@ void Board::DrawUITop(Graphics* g)
 		mAdvice->Draw(g);
 	}
 
+	if (mTimeStopCounter == 0)
+	{
+		DrawTouchDragHighlight(g);
+	}
+
 	if (mTimeStopCounter == 0 && mCursorObject->BeginDraw(g))
 	{
 		mCursorObject->Draw(g);
@@ -9461,6 +9794,9 @@ void Board::UpdateGridItems()
 
 bool Board::PlantingRequirementsMet(SeedType theSeedType)
 {
+	if (ModMenuConfig::gFreeOverlapPlanting)
+		return true;
+
 	switch (theSeedType)
 	{
 	case SeedType::SEED_GATLINGPEA:			return CountPlantByType(SeedType::SEED_REPEATER);

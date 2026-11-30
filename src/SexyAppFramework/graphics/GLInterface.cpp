@@ -32,6 +32,7 @@
 #include "widget/WidgetManager.h"
 #include "SexyAppBase.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -1399,7 +1400,16 @@ GLInterface::GLInterface(SexyAppBase* theApp)
 	mDisplayHeight = mHeight;
 	mPresentationRect = Rect(0, 0, mWidth, mHeight);
 	mRefreshRate = 60;
-	mMillisecondsPerFrame = 1000 / mRefreshRate;
+	if (mApp != nullptr && mApp->mWindow != nullptr)
+	{
+		SDL_DisplayID aDisplayID = SDL_GetDisplayForWindow(mApp->mWindow.get());
+		const SDL_DisplayMode* aMode = (aDisplayID != 0) ? SDL_GetCurrentDisplayMode(aDisplayID) : nullptr;
+		if (aMode != nullptr && aMode->refresh_rate >= 30.0f)
+		{
+			mRefreshRate = static_cast<int>(std::lround(aMode->refresh_rate));
+		}
+	}
+	mMillisecondsPerFrame = std::max(1, 1000 / mRefreshRate);
 	mNextCursorX = mNextCursorY = 0;
 	mCursorX = mCursorY = 0;
 

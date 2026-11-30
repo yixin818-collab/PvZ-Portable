@@ -23,6 +23,7 @@
 #include "../../LawnApp.h"
 #include "../System/Music.h"
 #include "ChallengeScreen.h"
+#include "ModMenu.h"
 #include "../../Resources.h"
 #include "../ToolTipWidget.h"
 #include "../System/PlayerInfo.h"
@@ -362,7 +363,7 @@ void ChallengeScreen::UpdateButtons()
 	}
 
 	const bool aCheatPagingEnabled =
-		mApp->mCheatKeys &&
+		(mApp->mCheatKeys || ModMenuConfig::gUnlockAllModes) &&
 		(mPageIndex == CHALLENGE_PAGE_CHALLENGE ||
 		 mPageIndex == CHALLENGE_PAGE_LIMBO);
 
@@ -374,7 +375,7 @@ void ChallengeScreen::UpdateButtons()
 		aPageButton->SetVisible(
 			(aPage == CHALLENGE_PAGE_CHALLENGE && aCheatPagingEnabled) ||
 			(aPage == CHALLENGE_PAGE_LIMBO &&
-			 (aCheatPagingEnabled || mLimboPageUnlocked)));
+			 (aCheatPagingEnabled || mLimboPageUnlocked || ModMenuConfig::gUnlockAllModes)));
 
 		aPageButton->SetDisabled(aIsCurrentPage);
 		aPageButton->SetLabelColor(
@@ -384,6 +385,9 @@ void ChallengeScreen::UpdateButtons()
 
 int ChallengeScreen::AccomplishmentsNeeded(int theChallengeIndex)
 {
+	if (ModMenuConfig::gUnlockAllModes)
+		return 0;
+
 	int aTrophiesNeeded = MoreTrophiesNeeded(theChallengeIndex);
 	GameMode aGameMode = GetChallengeDefinition(theChallengeIndex).mChallengeMode;
 	if (mApp->IsSurvivalEndless(aGameMode) && aTrophiesNeeded <= 3 && mApp->GetNumTrophies(CHALLENGE_PAGE_SURVIVAL) < 10 &&

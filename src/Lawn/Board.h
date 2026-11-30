@@ -506,6 +506,26 @@ public:
 	bool					IsSurvivalStageWithRepick();
 	bool					IsLastStandStageWithRepick();
 	void							DoTypingCheck(KeyCode theKey);
+	enum class TouchDragMode
+	{
+		NONE,
+		PLANT,
+		SHOVEL,
+		SWIPE_COLLECT
+	};
+
+	TouchDragMode					mTouchDragMode = TouchDragMode::NONE;
+	int								mTouchDownX = 0;
+	int								mTouchDownY = 0;
+	int								mTouchDragX = 0;
+	int								mTouchDragY = 0;
+	bool							mTouchDragMoved = false;
+
+	bool							IsTouchDraggingPlantOrShovel() const;
+	void							ApplyTouchDragOffset(int& theX, int& theY) const;
+	bool							CollectCoinsAt(int theX, int theY);
+	void							DrawTouchDragHighlight(Graphics* g);
+
 	int								CountZombieByType(ZombieType theZombieType);
 	static bool			IsZombieTypeSpawnedOnly(ZombieType theZombieType);
 };

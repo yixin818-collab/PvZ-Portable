@@ -32,6 +32,8 @@
 #include "graphics/Font.h"
 #include "../PvzpLib/FilterEffect.h"
 #include "misc/SexyMatrix.h"
+#include "Widget/ModMenu.h"
+#include "platform/ios/IOSHaptics.h"
 
 constexpr const int SLOT_MACHINE_TIME = 400;
 constexpr const int CONVEYOR_SPEED = 4;
@@ -173,7 +175,7 @@ void SeedPacket::Update()
 	if (!mActive && mRefreshing)
 	{
 		mRefreshCounter++;
-		if (mRefreshCounter > mRefreshTime)
+		if (ModMenuConfig::gNoCooldown || mRefreshCounter > mRefreshTime)
 		{
 			mRefreshCounter = 0;
 			mRefreshing = false;
@@ -834,6 +836,7 @@ void SeedPacket::MouseDown([[maybe_unused]] int x, [[maybe_unused]] int y, [[may
 		mBoard->mCursorObject->mCursorType = CursorType::CURSOR_TYPE_PLANT_FROM_BANK;
 		mBoard->mCursorObject->mSeedBankIndex = mIndex;
 		mApp->PlaySample(SOUND_SEEDLIFT);
+		IOSHaptics::PlayLight();
 
 		if (mBoard->mTutorialState == TutorialState::TUTORIAL_LEVEL_1_PICK_UP_PEASHOOTER)
 		{
@@ -886,6 +889,14 @@ void SeedPacket::WasPlanted()
 	{
 		mTimesUsed++;
 		mActive = true;
+		FlashIfReady();
+	}
+	else if (ModMenuConfig::gNoCooldown)
+	{
+		mTimesUsed++;
+		mActive = true;
+		mRefreshing = false;
+		mRefreshCounter = 0;
 		FlashIfReady();
 	}
 	else

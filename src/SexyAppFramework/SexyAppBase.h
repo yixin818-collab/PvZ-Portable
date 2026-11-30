@@ -245,8 +245,10 @@ public:
 	double					mPendingUpdatesAcc;
 	double					mUpdateFTimeAcc;
 	uint32_t				mLastTimeCheck;
+	uint64_t				mLastTimeCheckNS;
 	uint32_t				mLastTime;
 	uint32_t				mLastUserInputTick;
+	bool					mIsTouchInput;
 
 	uint32_t				mSleepCount;
 	uint32_t				mDrawCount;
@@ -633,5 +635,8 @@ public:
 extern SexyAppBase* gSexyAppBase;
 
 };
+
+// Global game logic speed multiplier (default 1.0f; reserved for future speed-hack/trainer integration).
+extern float gGameSpeedMultiplier;
 
 #endif //__SEXYAPPBASE_H__
