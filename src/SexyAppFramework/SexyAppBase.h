@@ -566,6 +566,7 @@ public:
 	virtual void			InitPropertiesHook();
 
 	// Resource access methods
+	bool					EnsureResourcePakMounted(std::string_view theRequiredResource = "properties/resources.xml");
 	void					LoadResourceManifest();
 	void					ShowResourceError(bool doExit = false);
 

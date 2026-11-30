@@ -40,6 +40,7 @@
 #include <charconv>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <system_error>
 #include <tuple>
 #include <format>
@@ -1319,7 +1320,7 @@ void SexyAppBase::ReadFromRegistry()
 	// The read must happen on every platform to keep the demo command stream in sync
 	if (RegistryReadInteger("ScreenMode", &anInt))
 	{
-#if !defined(__IPHONEOS__) && (!defined(__ANDROID__) || defined(__TERMUX__)) && !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
+#if !defined(__IPHONEOS__) && !PVZP_TARGET_IOS && (!defined(__ANDROID__) || defined(__TERMUX__)) && !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
 		mIsWindowed = anInt == 0;
 #endif
 	}
@@ -1586,7 +1587,7 @@ void SexyAppBase::DoExit([[maybe_unused]] int theCode)
 			if (typeof window.onGameExit === 'function') window.onGameExit();
 		);
 	}
-#elif (defined(__ANDROID__) && !defined(__TERMUX__)) || defined(__IPHONEOS__)
+#elif (defined(__ANDROID__) && !defined(__TERMUX__)) || defined(__IPHONEOS__) || PVZP_TARGET_IOS
 	Shutdown();
 #else
 	exit(theCode);
@@ -2292,7 +2293,7 @@ void SexyAppBase::StartCursorThread()
 
 void SexyAppBase::SwitchScreenMode(bool wantWindowed, bool is3d, bool force)
 {
-#if defined(__IPHONEOS__) || (defined(__ANDROID__) && !defined(__TERMUX__)) || defined(__SWITCH__)
+#if defined(__IPHONEOS__) || PVZP_TARGET_IOS || (defined(__ANDROID__) && !defined(__TERMUX__)) || defined(__SWITCH__)
 	// Mobile/console platforms are always fullscreen; skip mode switching entirely.
 	Set3DAcclerated(is3d);
 	return;
@@ -2950,8 +2951,205 @@ bool SexyAppBase::LoadProperties()
 	return LoadProperties("properties/default.xml", true, false);
 }
 
+static std::optional<std::filesystem::path> FindFileInDirCaseInsensitive(
+	const std::filesystem::path& theDir, std::string_view theFileName)
+{
+	if (theDir.empty() || theFileName.empty())
+		return std::nullopt;
+
+	std::error_code anError;
+	const std::filesystem::path aDirectPath = theDir / PathFromU8(theFileName);
+	if (std::filesystem::is_regular_file(aDirectPath, anError))
+		return aDirectPath;
+
+	anError.clear();
+	std::filesystem::directory_iterator aDirItr(
+		theDir, std::filesystem::directory_options::skip_permission_denied, anError);
+	if (anError)
+		return std::nullopt;
+
+	for (const std::filesystem::directory_entry& aEntry : aDirItr)
+	{
+		std::error_code aTypeError;
+		if (!aEntry.is_regular_file(aTypeError) || aTypeError)
+			continue;
+		if (Sexy::StrEqualsIgnoreCase(PathToU8(aEntry.path().filename()), theFileName))
+			return aEntry.path();
+	}
+	return std::nullopt;
+}
+
+static bool FindRelativeFileInDirCaseInsensitive(
+	std::filesystem::path theBase, std::string_view theRelPath)
+{
+	if (theBase.empty() || theRelPath.empty())
+		return false;
+
+	std::error_code anError;
+	if (std::filesystem::is_regular_file(theBase / PathFromU8(theRelPath), anError))
+		return true;
+
+	size_t aPos = 0;
+	while (aPos < theRelPath.size())
+	{
+		while (aPos < theRelPath.size() && (theRelPath[aPos] == '/' || theRelPath[aPos] == '\\'))
+			++aPos;
+		if (aPos == theRelPath.size())
+			break;
+
+		size_t aEnd = theRelPath.find_first_of("/\\", aPos);
+		const bool aIsLeaf = (aEnd == std::string_view::npos);
+		if (aIsLeaf)
+			aEnd = theRelPath.size();
+
+		const std::string_view aSeg = theRelPath.substr(aPos, aEnd - aPos);
+		aPos = aEnd;
+		if (aSeg == ".")
+			continue;
+
+		anError.clear();
+		std::filesystem::directory_iterator aDirItr(
+			theBase, std::filesystem::directory_options::skip_permission_denied, anError);
+		if (anError)
+			return false;
+
+		bool aFound = false;
+		for (const std::filesystem::directory_entry& aEntry : aDirItr)
+		{
+			if (!Sexy::StrEqualsIgnoreCase(PathToU8(aEntry.path().filename()), aSeg))
+				continue;
+
+			std::error_code aTypeError;
+			if (aIsLeaf)
+			{
+				if (aEntry.is_regular_file(aTypeError) && !aTypeError)
+					return true;
+			}
+			else
+			{
+				if (aEntry.is_directory(aTypeError) && !aTypeError)
+				{
+					theBase = aEntry.path();
+					aFound = true;
+					break;
+				}
+			}
+		}
+
+		if (!aFound)
+			return false;
+	}
+
+	return false;
+}
+
+bool SexyAppBase::EnsureResourcePakMounted(std::string_view theRequiredResource)
+{
+	auto aHasRequired = [&]() -> bool {
+		if (theRequiredResource.empty())
+			return gPakInterface != nullptr && gPakInterface->HasMountedPaks();
+		return (gPakInterface != nullptr && gPakInterface->Contains(theRequiredResource)) ||
+			ResourceFileExists(theRequiredResource);
+	};
+
+	std::vector<std::filesystem::path> aCandidateDirs;
+	auto aAddCandidateDir = [&](std::string_view theDir) {
+		if (theDir.empty())
+			return;
+		std::filesystem::path aPath = PathFromU8(theDir);
+		if (!IsPathRooted(theDir))
+		{
+			std::error_code anError;
+			auto aAbs = std::filesystem::absolute(aPath, anError);
+			if (!anError)
+				aPath = std::move(aAbs);
+		}
+		aPath = aPath.lexically_normal();
+		while (!aPath.empty() && aPath != aPath.root_path() && !aPath.has_filename())
+			aPath = aPath.parent_path();
+		if (aPath.empty())
+			return;
+
+		const std::string aKey = CanonicalizePath(PathToU8(aPath));
+		for (const auto& aExisting : aCandidateDirs)
+		{
+			const std::string aExistingKey = CanonicalizePath(PathToU8(aExisting));
+#ifdef _WIN32
+			if (Sexy::StrEqualsIgnoreCase(aExistingKey, aKey))
+				return;
+#else
+			if (aExistingKey == aKey)
+				return;
+#endif
+		}
+		aCandidateDirs.push_back(std::move(aPath));
+	};
+
+	aAddCandidateDir(GetResourceFolder());
+	aAddCandidateDir(mResourceDir);
+
+#if defined(__IPHONEOS__) || PVZP_TARGET_IOS
+	if (const char* aDocuments = SDL_GetUserFolder(SDL_FOLDER_DOCUMENTS))
+		aAddCandidateDir(aDocuments);
+	{
+		std::error_code anError;
+		if (auto aCwd = std::filesystem::current_path(anError); !anError)
+			aAddCandidateDir(PathToU8(aCwd));
+	}
+	if (const char* aBasePath = SDL_GetBasePath())
+		aAddCandidateDir(aBasePath);
+#else
+	if (const char* aBasePath = SDL_GetBasePath())
+		aAddCandidateDir(aBasePath);
+	{
+		std::error_code anError;
+		if (auto aCwd = std::filesystem::current_path(anError); !anError)
+			aAddCandidateDir(PathToU8(aCwd));
+	}
+#endif
+
+	// Pass 1: mount main.pak from candidate locations (Documents / resource dir, CWD, App Bundle).
+	if (gPakInterface != nullptr)
+	{
+		for (const auto& aDir : aCandidateDirs)
+		{
+			if (auto aPakPath = FindFileInDirCaseInsensitive(aDir, "main.pak"))
+			{
+				const std::string aPakPathStr = PathToU8(*aPakPath);
+				if (gPakInterface->AddPakFile(aPakPathStr))
+				{
+					Sexy::LogInfoLn("Mounted resource pak: {}", aPakPathStr);
+					if (aHasRequired())
+						return true;
+				}
+			}
+		}
+	}
+
+	// Pass 2: if the required resource is still missing, check whether another candidate dir holds loose files.
+	if (!theRequiredResource.empty() && !aHasRequired())
+	{
+		for (const auto& aDir : aCandidateDirs)
+		{
+			if (FindRelativeFileInDirCaseInsensitive(aDir, theRequiredResource))
+			{
+				SetResourceFolder(PathToU8(aDir));
+				if (gPakInterface != nullptr)
+				{
+					if (auto aPakPath = FindFileInDirCaseInsensitive(aDir, "main.pak"))
+						gPakInterface->AddPakFile(PathToU8(*aPakPath));
+				}
+				return true;
+			}
+		}
+	}
+
+	return aHasRequired() || (gPakInterface != nullptr && gPakInterface->HasMountedPaks());
+}
+
 void SexyAppBase::LoadResourceManifest()
 {
+	EnsureResourcePakMounted("properties/resources.xml");
 	if (!mResourceManager->ParseResourcesFile("properties/resources.xml"))
 		ShowResourceError(true);
 }
@@ -2959,24 +3157,28 @@ void SexyAppBase::LoadResourceManifest()
 void SexyAppBase::ShowResourceError(bool doExit)
 {
 	const std::string& aError = mResourceManager->GetErrorText();
-#if defined(__IPHONEOS__)
+#if defined(__IPHONEOS__) || PVZP_TARGET_IOS
 	// Documents folder is only shown in the Files app / iTunes once it contains a file
 	const std::filesystem::path aResourceDir(PathFromU8(GetResourceFolder()));
-	const bool aHasGameResources = !aResourceDir.empty() &&
-		std::filesystem::is_regular_file(aResourceDir / "main.pak") &&
-		std::filesystem::is_directory(aResourceDir / "properties");
+	const bool aHasManifest =
+		(gPakInterface != nullptr && gPakInterface->Contains("properties/resources.xml")) ||
+		ResourceFileExists("properties/resources.xml");
+	const bool aHasGameResources = aHasManifest &&
+		((gPakInterface != nullptr && gPakInterface->HasMountedPaks()) ||
+		 (!aResourceDir.empty() && FindFileInDirCaseInsensitive(aResourceDir, "main.pak").has_value()));
 	if (!aHasGameResources)
 	{
 		const std::filesystem::path aReadmePath = aResourceDir / "README.txt";
-		if (!aResourceDir.empty() && !std::filesystem::exists(aReadmePath))
+		std::error_code anError;
+		if (!aResourceDir.empty() && !std::filesystem::exists(aReadmePath, anError))
 		{
 			std::ofstream(aReadmePath, std::ios::out | std::ios::trunc)
-				<< "Place your `main.pak` and `properties/` folder here to play the game.\n";
+				<< "Place your `main.pak` (containing `properties/` or alongside a `properties/` folder) here to play the game.\n";
 			InvalidateFileCache();
 		}
 	}
 	std::string aMessage =
-		"Please place main.pak and the properties/ folder into the "
+		"Please place main.pak (or main.pak and the properties/ folder) into the "
 		"PvZ Portable folder using the Files app or Finder/iTunes file sharing.";
 	if (!aError.empty())
 		aMessage += "\n\n(" + aError + ")";
@@ -2984,7 +3186,7 @@ void SexyAppBase::ShowResourceError(bool doExit)
 	std::string aMessage;
 	if (!aError.empty())
 		aMessage = aError + "\n\n";
-	aMessage += "Please place main.pak and the properties/ folder into:\n" + GetResourceFolder();
+	aMessage += "Please place main.pak (or main.pak and the properties/ folder) into:\n" + GetResourceFolder();
 #endif
 	Popup(aMessage);
 	if (doExit)
@@ -3312,7 +3514,7 @@ void SexyAppBase::Init()
 		SetResourceFolder(mResourceDir);
 	}
 
-	gPakInterface->AddPakFile(GetResourcePath("main.pak"));
+	EnsureResourcePakMounted("properties/resources.xml");
 
 	// Set up demo recording stuff
 	if (mPlayingDemoBuffer) // must load before any demo-synced ops
@@ -3337,7 +3539,7 @@ void SexyAppBase::Init()
 			SetAppDataFolder(std::string(aExtPath) + "/");
 		}
 	}
-#elif defined(__IPHONEOS__)
+#elif defined(__IPHONEOS__) || PVZP_TARGET_IOS
 	{
 		const char* aDocuments = SDL_GetUserFolder(SDL_FOLDER_DOCUMENTS);
 		if (aDocuments != nullptr)

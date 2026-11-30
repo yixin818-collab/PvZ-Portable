@@ -35,6 +35,7 @@
 #include <memory>
 #include <array>
 #include <span>
+#include <vector>
 #include "FileSystem.h"
 
 class PakCollection;
@@ -117,6 +118,7 @@ class PakInterface : public PakInterfaceBase
 public:
 	PakCollectionList		mPakCollectionList;		//+0x4: data of every pak added via AddPakFile()
 	PakRecordMap			mPakRecordMap;			//+0x10: maps every resource file name to its record
+	std::vector<std::string>	mMountedPaks;
 
 	static std::string		NormalizePakPath(std::string_view theFileName);
 
@@ -126,6 +128,8 @@ public:
 	~PakInterface();
 
 	bool					AddPakFile(const std::string& theFileName);
+	bool					HasMountedPaks() const noexcept { return !mPakCollectionList.empty(); }
+	bool					IsPakMounted(std::string_view theFileName) const;
 	const PakRecord*		FindRecord(std::string_view theFileName) const;
 	bool					Contains(std::string_view theFileName) const { return FindRecord(theFileName) != nullptr; }
 	PFILE*					FOpen(const char* theFileName, const char* theAccess) override;

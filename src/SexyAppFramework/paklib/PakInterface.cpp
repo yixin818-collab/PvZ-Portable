@@ -71,15 +71,65 @@ const PakRecord* PakInterface::FindRecord(std::string_view theFileName) const
 	return anItr != mPakRecordMap.end() ? &anItr->second : nullptr;
 }
 
+static std::string MakeCanonicalPakIdentity(std::string_view theFileName)
+{
+	std::filesystem::path aPath = Sexy::MakeResourcePath(theFileName);
+	if (!aPath.is_absolute())
+	{
+		std::error_code anError;
+		auto aAbs = std::filesystem::absolute(aPath, anError);
+		if (!anError)
+			aPath = std::move(aAbs);
+	}
+	return Sexy::CanonicalizePath(Sexy::PathToU8(aPath.lexically_normal()));
+}
+
+bool PakInterface::IsPakMounted(std::string_view theFileName) const
+{
+	if (theFileName.empty())
+		return false;
+
+	const std::string aIdentity = MakeCanonicalPakIdentity(theFileName);
+	for (const std::string& aMounted : mMountedPaks)
+	{
+#ifdef _WIN32
+		if (Sexy::StrEqualsIgnoreCase(aMounted, aIdentity))
+			return true;
+#else
+		if (aMounted == aIdentity)
+			return true;
+#endif
+	}
+	return false;
+}
+
 bool PakInterface::AddPakFile(const std::string& theFileName)
 {
+	if (theFileName.empty())
+		return false;
+
+	const std::string aMountedKey = MakeCanonicalPakIdentity(theFileName);
+	if (IsPakMounted(aMountedKey))
+		return true;
+
 	FILE *aFileHandle = Sexy::OpenResourceFile(theFileName, "rb");
+	if (!aFileHandle && Sexy::IsPathRooted(theFileName))
+		aFileHandle = Sexy::OpenDiskFile(Sexy::PathFromU8(theFileName), "rb");
 	if (!aFileHandle)
 		return false;
 
-	fseek(aFileHandle, 0, SEEK_END);
-	size_t aFileSize = ftell(aFileHandle);
-	fseek(aFileHandle, 0, SEEK_SET);
+	if (fseek(aFileHandle, 0, SEEK_END) != 0)
+	{
+		fclose(aFileHandle);
+		return false;
+	}
+	long aTellSize = ftell(aFileHandle);
+	if (aTellSize <= 0 || fseek(aFileHandle, 0, SEEK_SET) != 0)
+	{
+		fclose(aFileHandle);
+		return false;
+	}
+	size_t aFileSize = static_cast<size_t>(aTellSize);
 
 #ifdef LOW_MEMORY
 	mPakCollectionList.emplace_back(aFileHandle);
@@ -89,9 +139,11 @@ bool PakInterface::AddPakFile(const std::string& theFileName)
 	PakCollection* aPakCollection = &mPakCollectionList.back();
 
 #ifndef LOW_MEMORY
-	if (fread(aPakCollection->mDataPtr, 1, aFileSize, aFileHandle) != aFileSize)
+	if (aPakCollection->mDataPtr == nullptr ||
+		fread(aPakCollection->mDataPtr, 1, aFileSize, aFileHandle) != aFileSize)
 	{
 		fclose(aFileHandle);
+		mPakCollectionList.pop_back();
 		return false;
 	}
 	fclose(aFileHandle);
@@ -101,56 +153,47 @@ bool PakInterface::AddPakFile(const std::string& theFileName)
 		*aDataPtr++ ^= 0xF7;
 #endif
 
-	std::string aPakKey = NormalizePakPath(theFileName);
-	auto aEmplaceResult = mPakRecordMap.emplace(aPakKey, PakRecord());
-	PakRecord* aPakRecord = &aEmplaceResult.first->second;
-	aPakRecord->mCollection = aPakCollection;
-	aPakRecord->mFileName = aPakKey;
-	aPakRecord->mStartPos = 0;
-	aPakRecord->mSize = static_cast<int>(aFileSize);
+	// Read the pak header directly from the newly loaded collection without polluting mPakRecordMap.
+	PakRecord aHeaderRecord{};
+	aHeaderRecord.mCollection = aPakCollection;
+	aHeaderRecord.mFileName = aMountedKey;
+	aHeaderRecord.mFileTime = 0;
+	aHeaderRecord.mStartPos = 0;
+	aHeaderRecord.mSize = static_cast<int>(aFileSize);
 
-	PFILE* aFP = FOpen(theFileName.c_str(), "rb");
-	if (aFP == nullptr)
-	{
+	PFILE aHeaderFile{};
+	aHeaderFile.mRecord = &aHeaderRecord;
+	aHeaderFile.mPos = 0;
+	aHeaderFile.mFP = nullptr;
 #ifdef LOW_MEMORY
-		if (aEmplaceResult.second)
-		{
-			mPakRecordMap.erase(aPakKey);
-			mPakCollectionList.pop_back();
-		}
+	aHeaderFile.mBufferStart = 0;
+	aHeaderFile.mBufferLen = 0;
 #endif
-		return false;
-	}
+	PFILE* aFP = &aHeaderFile;
 
 	uint32_t aMagic = 0;
-	FRead(&aMagic, sizeof(uint32_t), 1, aFP);
+	if (FRead(&aMagic, sizeof(uint32_t), 1, aFP) != 1)
+	{
+		mPakCollectionList.pop_back();
+		return false;
+	}
 	aMagic = Sexy::FromLE32(aMagic);
 	if (aMagic != 0xBAC04AC0)
 	{
-		FClose(aFP);
-#ifdef LOW_MEMORY
-		if (aEmplaceResult.second)
-		{
-			mPakRecordMap.erase(aPakKey);
-			mPakCollectionList.pop_back();
-		}
-#endif
+		mPakCollectionList.pop_back();
 		return false;
 	}
 
 	uint32_t aVersion = 0;
-	FRead(&aVersion, sizeof(uint32_t), 1, aFP);
+	if (FRead(&aVersion, sizeof(uint32_t), 1, aFP) != 1)
+	{
+		mPakCollectionList.pop_back();
+		return false;
+	}
 	aVersion = Sexy::FromLE32(aVersion);
 	if (aVersion > 0)
 	{
-		FClose(aFP);
-#ifdef LOW_MEMORY
-		if (aEmplaceResult.second)
-		{
-			mPakRecordMap.erase(aPakKey);
-			mPakCollectionList.pop_back();
-		}
-#endif
+		mPakCollectionList.pop_back();
 		return false;
 	}
 
@@ -164,25 +207,38 @@ bool PakInterface::AddPakFile(const std::string& theFileName)
 
 		uint8_t aNameWidth = 0;
 		char aName[256];
-		FRead(&aNameWidth, 1, 1, aFP);
-		FRead(aName, 1, aNameWidth, aFP);
+		if (FRead(&aNameWidth, 1, 1, aFP) != 1 || FRead(aName, 1, aNameWidth, aFP) != aNameWidth)
+			break;
 		aName[aNameWidth] = 0;
 
 		int aSrcSize = 0;
-		FRead(&aSrcSize, sizeof(int), 1, aFP);
+		if (FRead(&aSrcSize, sizeof(int), 1, aFP) != 1)
+			break;
 		aSrcSize = static_cast<int>(Sexy::FromLE32(static_cast<uint32_t>(aSrcSize)));
-		int64_t aFileTime;
-		FRead(&aFileTime, sizeof(int64_t), 1, aFP);
+		int64_t aFileTime = 0;
+		if (FRead(&aFileTime, sizeof(int64_t), 1, aFP) != 1)
+			break;
 		aFileTime = static_cast<int64_t>(Sexy::FromLE64(static_cast<uint64_t>(aFileTime)));
 
-		std::string aKey = NormalizePakPath(aName);
-		auto aRecordItr = mPakRecordMap.emplace(aKey, PakRecord()).first;
-		PakRecord* aPakRecord = &aRecordItr->second;
-		aPakRecord->mCollection = aPakCollection;
-		aPakRecord->mFileName = aKey;
-		aPakRecord->mStartPos = aPos;
-		aPakRecord->mSize = aSrcSize;
-		aPakRecord->mFileTime = aFileTime;
+		// Strip any leading path separators inside third-party repacked .pak archives.
+		std::string_view aEntryName(aName, aNameWidth);
+		while (!aEntryName.empty() && (aEntryName.front() == '/' || aEntryName.front() == '\\'))
+			aEntryName.remove_prefix(1);
+
+		std::string aKey = NormalizePakPath(aEntryName);
+		if (!aKey.empty())
+		{
+			auto [aRecordItr, aInserted] = mPakRecordMap.emplace(aKey, PakRecord());
+			if (aInserted || aRecordItr->second.mCollection == aPakCollection)
+			{
+				PakRecord* aPakRecord = &aRecordItr->second;
+				aPakRecord->mCollection = aPakCollection;
+				aPakRecord->mFileName = aKey;
+				aPakRecord->mStartPos = aPos;
+				aPakRecord->mSize = aSrcSize;
+				aPakRecord->mFileTime = aFileTime;
+			}
+		}
 
 		aPos += aSrcSize;
 	}
@@ -195,7 +251,7 @@ bool PakInterface::AddPakFile(const std::string& theFileName)
 			record.mStartPos += anOffset;
 	}
 
-	FClose(aFP);
+	mMountedPaks.push_back(aMountedKey);
 	return true;
 }
 

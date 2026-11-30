@@ -1178,6 +1178,7 @@ void LawnApp::Init()
 #endif
 	PvzpLogLn("session id: {}", static_cast<long long>(mSessionID));
 
+	EnsureResourcePakMounted("properties/resources.xml");
 	if (!mResourceManager->ParseResourcesFile("properties/resources.xml"))
 	{
 		ShowResourceError(true);

@@ -32,6 +32,7 @@
 #include "ResourceManager.h"
 #include "FileSystem.h"
 #include "XMLParser.h"
+#include "paklib/PakInterface.h"
 #include "sound/SoundManager.h"
 #include "graphics/GLImage.h"
 #include "graphics/GLInterface.h"
@@ -568,9 +569,19 @@ bool ResourceManager::DoParseResources()
 
 bool ResourceManager::ParseResourcesFile(const std::string& theFilename)
 {
+	if (mApp != nullptr && !Sexy::ResourceFileExists(theFilename) &&
+		(gPakInterface == nullptr || !gPakInterface->Contains(theFilename)))
+	{
+		mApp->EnsureResourcePakMounted(theFilename);
+	}
+
 	mXMLParser = std::make_unique<XMLParser>();
 	if (!mXMLParser->OpenFile(theFilename))
+	{
 		Fail("Resource file not found: " + theFilename);
+		mXMLParser.reset();
+		return false;
+	}
 
 	XMLElement aXMLElement;
 	while (!mXMLParser->HasFailed())

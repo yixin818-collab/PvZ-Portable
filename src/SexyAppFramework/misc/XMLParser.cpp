@@ -286,8 +286,7 @@ bool XMLParser::OpenFile(const std::string& theFileName)
 			if ( (aChar1 == 0xFF && aChar2 == 0xFE) || (aChar1 == 0xFE && aChar2 == 0xFF) )
 				mGetCharFunc = &XMLParser::GetUTF16Char;
 
-			p_ungetc(aChar2, mFile);
-			p_ungetc(aChar1, mFile);
+			p_fseek(mFile, 0, SEEK_SET);
 		}
 		if (mGetCharFunc == &XMLParser::GetAsciiChar)
 		{
@@ -300,9 +299,7 @@ bool XMLParser::OpenFile(const std::string& theFileName)
 				if (aChar1 == 0xEF && aChar2 == 0xBB && aChar3 == 0xBF)
 					mGetCharFunc = &XMLParser::GetUTF8Char;
 
-				p_ungetc(aChar3, mFile);
-				p_ungetc(aChar2, mFile);
-				p_ungetc(aChar1, mFile);
+				p_fseek(mFile, 0, SEEK_SET);
 			}
 		}
 	}

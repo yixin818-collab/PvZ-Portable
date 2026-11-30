@@ -33,6 +33,7 @@
 #include <mutex>
 #include <format>
 #include <memory>
+#include <sstream>
 #include <utility>
 
 using namespace Sexy;
@@ -1058,32 +1059,23 @@ bool FontData::LoadLegacy(Image* theFontImage, const std::string& theFontDescFil
 
 	int aCharPos = 0;
 
-	FILE* aStream = OpenResourceFile(theFontDescFileName, "r");
-
-	if (aStream == nullptr)
+	std::string aFileContent;
+	if (!gSexyAppBase || !gSexyAppBase->ReadUTF8StringFromFile(theFontDescFileName, &aFileContent))
 		return false;
 
 	mSourceFile = theFontDescFileName;
 
-	if (fscanf(aStream, "%d%d", &aFontLayer->GetCharData(' ')->mWidth, &aFontLayer->mAscent) != 2)
-	{
-		fclose(aStream);
+	std::istringstream aStream(aFileContent);
+	if (!(aStream >> aFontLayer->GetCharData(' ')->mWidth >> aFontLayer->mAscent))
 		return false;
-	}
 
-	while (!feof(aStream))
+	std::string aToken;
+	int aWidth = 0;
+	while (aStream >> aToken >> aWidth)
 	{
-		char aBuf[2] = { 0, 0 }; // needed because fscanf will null terminate the string it reads
-		char aChar = 0;
-		int aWidth = 0;
-
-		if (fscanf(aStream, "%1s%d", aBuf, &aWidth) != 2)
+		if (aToken.empty())
 			break;
-		aChar = aBuf[0];
-
-
-		if (aChar == 0)
-			break;
+		char aChar = aToken[0];
 
 		aFontLayer->GetCharData(aChar)->mImageRect = Rect(aCharPos, 0, aWidth, aFontLayer->mImage->GetHeight());
 		aFontLayer->GetCharData(aChar)->mWidth = aWidth;
@@ -1102,7 +1094,6 @@ bool FontData::LoadLegacy(Image* theFontImage, const std::string& theFontDescFil
 			mCharMap.insert(CharMap::value_type(c, c - 'a' + 'A'));
 
 	mInitialized = true;
-	fclose(aStream);
 
 	return true;
 }
