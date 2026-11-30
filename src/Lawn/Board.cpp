@@ -49,11 +49,13 @@
 #include "../PvzpLib/PvzpParticle.h"
 #include "../PvzpLib/EffectSystem.h"
 #include "../PvzpLib/PvzpStringFile.h"
+#include "graphics/DisplayLayout.h"
 #include "graphics/ImageFont.h"
 #include "sound/SoundManager.h"
 #include "widget/ButtonWidget.h"
 #include "widget/WidgetManager.h"
 #include "sound/SoundInstance.h"
+#include <cmath>
 
 //#define SEXY_PERF_ENABLED
 #include "misc/PerfTimer.h"
@@ -1280,12 +1282,22 @@ void Board::InitSurvivalStage()
 
 Rect Board::GetShovelButtonRect()
 {
-	Rect aRect(GetSeedBankExtraWidth() + 456, 0, Sexy::IMAGE_SHOVELBANK->GetWidth(), Sexy::IMAGE_SHOVELBANK->GetHeight());
+	int aBaseX = GetSeedBankExtraWidth() + 456;
+	int aBaseY = 0;
 	if (mApp->IsSlotMachineLevel() || mApp->IsSquirrelLevel())
 	{
-		aRect.mX = 600;
+		aBaseX = 600;
 	}
-	return aRect;
+	if (Sexy::IsWidescreenBattleMode() && mSeedBank)
+	{
+		aBaseX = mSeedBank->mX + Sexy::IMAGE_SEEDBANK->GetWidth() + GetSeedBankExtraWidth();
+		aBaseY = std::max(0, mSeedBank->mY);
+		if (mApp->IsSlotMachineLevel() || mApp->IsSquirrelLevel())
+		{
+			aBaseX = mSeedBank->mX + 590;
+		}
+	}
+	return Rect(aBaseX, aBaseY, Sexy::IMAGE_SHOVELBANK->GetWidth(), Sexy::IMAGE_SHOVELBANK->GetHeight());
 }
 
 void Board::GetZenButtonRect(GameObjectType theObjectType, Rect& theRect)
@@ -1522,7 +1534,7 @@ void Board::InitLevel()
 	if (StageHasFog())
 	{
 		mFogBlownCountDown = 200;
-		mFogOffset = 1065 - LeftFogColumn() * 80;
+		mFogOffset = GetMaxFogOffset();
 	}
 	mChallenge->InitLevel();
 }
@@ -5636,7 +5648,7 @@ void Board::UpdateGame()
 	UpdateGameObjects();
 	if (StageHasFog() && mFogBlownCountDown > 0)
 	{
-		float aMaxFogOffset = 1065.0f - LeftFogColumn() * 80.0f;
+		float aMaxFogOffset = GetMaxFogOffset();
 		if (mApp->mGameScene == GameScenes::SCENE_LEVEL_INTRO)
 		{
 			mFogOffset = PvzpAnimateCurveFloat(200, 0, mFogBlownCountDown, aMaxFogOffset, 0, PvzpCurves::CURVE_EASE_OUT);
@@ -5712,6 +5724,8 @@ void Board::Update()
 		mApp->UpdateCrazyDave();
 	}
 
+	UpdateSafeAreaLayout();
+
 	if (mPaused)
 	{
 		mChallenge->Update();
@@ -5759,6 +5773,10 @@ void Board::Update()
 				mShakeAmountX = -mShakeAmountX;
 			}
 			mX = PvzpAnimateCurve(12, 0, mShakeCounter, 0, mShakeAmountX, PvzpCurves::CURVE_BOUNCE);
+			if (Sexy::IsWidescreenBattleMode())
+			{
+				mX = Sexy::ClampBoardPanX(mX);
+			}
 			mY = PvzpAnimateCurve(12, 0, mShakeCounter, 0, mShakeAmountY, PvzpCurves::CURVE_BOUNCE);
 		}
 	}
@@ -6532,6 +6550,16 @@ void Board::DrawProgressMeter(Graphics* g)
 	if (!HasProgressMeter())
 		return;
 
+	Graphics aMeterG(*g);
+	if (Sexy::IsWidescreenBattleMode())
+	{
+		Rect aSafe = Sexy::GetSafeAreaLogicalRect();
+		int aDx = (aSafe.mX + aSafe.mWidth - 16) - 780;
+		int aDy = std::min(0, (aSafe.mY + aSafe.mHeight) - BOARD_HEIGHT);
+		aMeterG.Translate(aDx, aDy);
+	}
+	g = &aMeterG;
+
 	g->DrawImageCel(Sexy::IMAGE_FLAGMETER, 600, 575, 0);
 	int aCelWidth = Sexy::IMAGE_FLAGMETER->GetCelWidth();
 	int aCelHeight = Sexy::IMAGE_FLAGMETER->GetCelHeight();
@@ -6672,6 +6700,12 @@ void Board::DrawLevel(Graphics* g)
 	if (HasProgressMeter())
 	{
 		aPosX = 593;
+	}
+	if (Sexy::IsWidescreenBattleMode())
+	{
+		Rect aSafe = Sexy::GetSafeAreaLogicalRect();
+		aPosX += (aSafe.mX + aSafe.mWidth - 16) - 780;
+		aPosY += std::min(0, (aSafe.mY + aSafe.mHeight) - BOARD_HEIGHT);
 	}
 	if (mChallenge->mChallengeState == ChallengeState::STATECHALLENGE_ZEN_FADING)
 	{
@@ -7108,7 +7142,17 @@ void Board::DrawFadeOut(Graphics* g)
 	{
 		g->SetColor(Color(255, 255, 255, anAlpha));
 	}
-	g->FillRect(0, 0, mWidth, mHeight);
+	if (Sexy::IsWidescreenBattleMode())
+	{
+		const Sexy::DisplayMetrics& aMetrics = Sexy::GetDisplayMetrics();
+		int aLeft = static_cast<int>(std::floor(aMetrics.mViewLeft)) - mX;
+		int aWidth = static_cast<int>(std::ceil(aMetrics.mViewWidth)) + 2;
+		g->FillRect(aLeft, -mY, aWidth, mHeight + 2);
+	}
+	else
+	{
+		g->FillRect(0, 0, mWidth, mHeight);
+	}
 }
 
 void Board::DrawTopRightUI(Graphics* g)
@@ -7210,6 +7254,12 @@ void Board::DrawUICoinBank(Graphics* g)
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN || mApp->mCrazyDaveState != CrazyDaveState::CRAZY_DAVE_OFF)
 	{
 		aPosX = 450 - mX;
+	}
+	else if (Sexy::IsWidescreenBattleMode())
+	{
+		Rect aSafe = Sexy::GetSafeAreaLogicalRect();
+		aPosX = aSafe.mX + 12;
+		aPosY += std::min(0, (aSafe.mY + aSafe.mHeight) - BOARD_HEIGHT);
 	}
 
 	g->SetColorizeImages(true);
@@ -7362,6 +7412,19 @@ void Board::DrawFog(Graphics* g)
 			if (x == MAX_GRID_SIZE_X - 1)
 			{
 				g->DrawImageCel(aImageFog, aPosX + 80, aPosY, aCelCol, 0);
+
+				if (Sexy::IsWidescreenBattleMode())
+				{
+					const Sexy::DisplayMetrics& aMetrics = Sexy::GetDisplayMetrics();
+					float aVisibleBoardRight = (aMetrics.mViewLeft + aMetrics.mViewWidth) - static_cast<float>(mX);
+					for (int aExtraCol = 2; aExtraCol <= 8 && (aPosX + aExtraCol * 80.0f) < (aVisibleBoardRight + 40.0f); aExtraCol++)
+					{
+						int aExtraCelCol = aIs3DAccelerated
+							? ((aCelCol + aExtraCol) % 8)
+							: ((aCelCol + aExtraCol) % Sexy::IMAGE_FOG_SOFTWARE->mNumCols);
+						g->DrawImageCel(aImageFog, aPosX + aExtraCol * 80.0f, aPosY, aExtraCelCol, 0);
+					}
+				}
 			}
 		}
 	}
@@ -7383,7 +7446,17 @@ void Board::DrawUITop(Graphics* g)
 	if (mTimeStopCounter > 0)
 	{
 		g->SetColor(Color(200, 200, 200, 210));
-		g->FillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+		if (Sexy::IsWidescreenBattleMode())
+		{
+			const Sexy::DisplayMetrics& aMetrics = Sexy::GetDisplayMetrics();
+			int aLeft = static_cast<int>(std::floor(aMetrics.mViewLeft)) - mX;
+			int aWidth = static_cast<int>(std::ceil(aMetrics.mViewWidth)) + 2;
+			g->FillRect(aLeft, -mY, aWidth, BOARD_HEIGHT + 2);
+		}
+		else
+		{
+			g->FillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+		}
 	}
 
 	if (mApp->mGameScene == GameScenes::SCENE_PLAYING || mApp->mGameMode == GameMode::GAMEMODE_TREE_OF_WISDOM)
@@ -7438,11 +7511,121 @@ void Board::DrawUITop(Graphics* g)
 	DrawDebugObjectRects(g);
 }
 
+bool Board::SupportsWidescreenBackdrop() const
+{
+	switch (mBackground)
+	{
+	case BackgroundType::BACKGROUND_1_DAY:
+	case BackgroundType::BACKGROUND_2_NIGHT:
+	case BackgroundType::BACKGROUND_3_POOL:
+	case BackgroundType::BACKGROUND_4_FOG:
+	case BackgroundType::BACKGROUND_5_ROOF:
+	case BackgroundType::BACKGROUND_6_BOSS:
+		return true;
+	default:
+		return false;
+	}
+}
+
+int Board::GetBackdropWidth() const
+{
+	Image* aBgImage = nullptr;
+	switch (mBackground)
+	{
+	case BackgroundType::BACKGROUND_1_DAY:		aBgImage = Sexy::IMAGE_BACKGROUND1; break;
+	case BackgroundType::BACKGROUND_2_NIGHT:	aBgImage = Sexy::IMAGE_BACKGROUND2; break;
+	case BackgroundType::BACKGROUND_3_POOL:		aBgImage = Sexy::IMAGE_BACKGROUND3; break;
+	case BackgroundType::BACKGROUND_4_FOG:		aBgImage = Sexy::IMAGE_BACKGROUND4; break;
+	case BackgroundType::BACKGROUND_5_ROOF:		aBgImage = Sexy::IMAGE_BACKGROUND5; break;
+	case BackgroundType::BACKGROUND_6_BOSS:		aBgImage = Sexy::IMAGE_BACKGROUND6BOSS; break;
+	default:									return BOARD_WIDTH;
+	}
+	if (aBgImage && aBgImage->GetWidth() >= BOARD_WIDTH)
+		return aBgImage->GetWidth();
+	return 1400;
+}
+
+int Board::GetBattleSeedBankX() const
+{
+	if (!Sexy::IsWidescreenBattleMode())
+		return SEED_BANK_OFFSET_X_END;
+
+	Rect aSafe = Sexy::GetSafeAreaLogicalRect();
+	return aSafe.mX + 10;
+}
+
+int Board::GetBattleSeedBankY() const
+{
+	if (!Sexy::IsWidescreenBattleMode())
+		return 0;
+
+	Rect aSafe = Sexy::GetSafeAreaLogicalRect();
+	return std::max(0, aSafe.mY);
+}
+
+float Board::GetMaxFogOffset()
+{
+	float aExtraRight = 0.0f;
+	if (Sexy::IsWidescreenBattleMode())
+	{
+		const Sexy::DisplayMetrics& aMetrics = Sexy::GetDisplayMetrics();
+		aExtraRight = std::max(0.0f, (aMetrics.mViewLeft + aMetrics.mViewWidth) - static_cast<float>(BOARD_WIDTH));
+	}
+	return 1065.0f + aExtraRight - LeftFogColumn() * 80.0f;
+}
+
+void Board::UpdateSafeAreaLayout()
+{
+	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN ||
+		mApp->mGameMode == GameMode::GAMEMODE_TREE_OF_WISDOM ||
+		mApp->mGameMode == GameMode::GAMEMODE_UPSELL)
+		return;
+
+	if (Sexy::IsWidescreenBattleMode())
+	{
+		Rect aSafe = Sexy::GetSafeAreaLogicalRect();
+		if (mMenuButton)
+		{
+			mMenuButton->mX = (aSafe.mX + aSafe.mWidth) - mMenuButton->mWidth - 6;
+			mMenuButton->mY = aSafe.mY - 10;
+		}
+		if (mApp->mGameScene == GameScenes::SCENE_PLAYING && mSeedBank && !mApp->IsChallengeWithoutSeedBank())
+		{
+			mSeedBank->Move(GetBattleSeedBankX(), GetBattleSeedBankY());
+		}
+	}
+	else
+	{
+		if (mMenuButton)
+		{
+			mMenuButton->mX = 681;
+			mMenuButton->mY = -10;
+		}
+		if (mApp->mGameScene == GameScenes::SCENE_PLAYING && mSeedBank && !mApp->IsChallengeWithoutSeedBank())
+		{
+			mSeedBank->Move(SEED_BANK_OFFSET_X_END, 0);
+		}
+	}
+}
+
+Rect Board::GetInsetRect()
+{
+	if (Sexy::IsWidescreenBattleMode())
+	{
+		const Sexy::DisplayMetrics& aMetrics = Sexy::GetDisplayMetrics();
+		int aLeft = static_cast<int>(std::floor(aMetrics.mViewLeft));
+		int aRight = static_cast<int>(std::ceil(aMetrics.mViewLeft + aMetrics.mViewWidth));
+		return Rect(aLeft, 0, aRight - aLeft, BOARD_HEIGHT);
+	}
+	return Widget::GetInsetRect();
+}
+
 void Board::Draw(Graphics* g)
 {
 	if (mApp->GetDialog(Dialogs::DIALOG_STORE) || mApp->GetDialog(Dialogs::DIALOG_ALMANAC))
 		return;
 
+	UpdateSafeAreaLayout();
 	g->SetLinearBlend(true);
 
 	if (mDrawCount && mCutScene->mPreloaded)

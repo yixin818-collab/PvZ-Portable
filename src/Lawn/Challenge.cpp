@@ -44,10 +44,12 @@
 #include "../PvzpLib/PvzpDebug.h"
 #include "../PvzpLib/PvzpFoley.h"
 #include "../PvzpLib/PvzpCommon.h"
+#include "graphics/DisplayLayout.h"
 #include "graphics/Font.h"
 #include "../PvzpLib/Reanimator.h"
 #include "misc/Debug.h"
 #include "misc/MTRand.h"
+#include <cmath>
 #include "../PvzpLib/PvzpParticle.h"
 #include "../PvzpLib/EffectSystem.h"
 #include "../PvzpLib/PvzpStringFile.h"
@@ -2805,8 +2807,23 @@ void Challenge::DrawRain(Graphics* g)
 	int aTimeOffsetXEst = PvzpAnimateCurve(0, 100, static_cast<int>(aTime % 100u), 0, -100, CURVE_LINEAR);
 	int aTimeOffsetYEst = PvzpAnimateCurve(0, 20, static_cast<int>(aTime % 20u), -100, 0, CURVE_LINEAR);
 
+	int aDistStartCol = 1;
+	int aDistEndCol = 9;
+	int aNearStartCol = 0;
+	int aNearEndCol = 9;
+	if (Sexy::IsWidescreenBattleMode())
+	{
+		const Sexy::DisplayMetrics& aMetrics = Sexy::GetDisplayMetrics();
+		float aMinBoardX = aMetrics.mViewLeft - static_cast<float>(mBoard->mX) - 150.0f;
+		float aMaxBoardX = (aMetrics.mViewLeft + aMetrics.mViewWidth) - static_cast<float>(mBoard->mX) + 150.0f;
+		aDistStartCol = static_cast<int>(std::floor((aMinBoardX - aBoardOffsetX) / 100.0f));
+		aDistEndCol = static_cast<int>(std::ceil((aMaxBoardX - aBoardOffsetX) / 100.0f));
+		aNearStartCol = static_cast<int>(std::floor((aMinBoardX - aBoardOffsetX) / 150.0f));
+		aNearEndCol = static_cast<int>(std::ceil((aMaxBoardX - aBoardOffsetX) / 150.0f));
+	}
+
 	// Draw the distant rain
-	for (int aHorCnt = 9; aHorCnt > 0; aHorCnt--)
+	for (int aHorCnt = aDistEndCol; aHorCnt >= aDistStartCol; aHorCnt--)
 	{
 		for (int aVerCnt = 7; aVerCnt > 0; aVerCnt--)
 		{
@@ -2819,7 +2836,7 @@ void Challenge::DrawRain(Graphics* g)
 	float aTimeOffsetXCls = PvzpAnimateCurve(0, 161, static_cast<int>(aTime % 161u), 0, -100, CURVE_LINEAR);
 	float aTimeOffsetYCls = PvzpAnimateCurve(0, 33, static_cast<int>(aTime % 33u), -100, 0, CURVE_LINEAR);
 	// Draw the nearby rain
-	for (int aHorCnt = 0; aHorCnt < 9; aHorCnt++)
+	for (int aHorCnt = aNearStartCol; aHorCnt < aNearEndCol; aHorCnt++)
 	{
 		for (int aVerCnt = 0; aVerCnt < 7; aVerCnt++)
 		{

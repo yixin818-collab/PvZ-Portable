@@ -468,6 +468,13 @@ public:
 	GridItem*						GetRake();
 	bool					IsScaryPotterDaveTalking();
 	Zombie*				GetWinningZombie();
+	bool							SupportsWidescreenBackdrop() const;
+	int								GetBackdropWidth() const;
+	int								GetBattleSeedBankX() const;
+	int								GetBattleSeedBankY() const;
+	float							GetMaxFogOffset();
+	void							UpdateSafeAreaLayout();
+	Rect							GetInsetRect() override;
 	void					ResetFPSStats();
 	int								CountEmptyPotsOrLilies(SeedType theSeedType);
 	GridItem*						GetGridItemAt(GridItemType theGridItemType, int theGridX, int theGridY);

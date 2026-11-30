@@ -24,11 +24,14 @@
 
 #include <SDL3/SDL.h>
 
+#include "graphics/DisplayLayout.h"
 #include "graphics/GLInterface.h"
 #include "graphics/GLImage.h"
 #include "graphics/Graphics.h"
 #include "graphics/MemoryImage.h"
+#include "widget/WidgetManager.h"
 #include "SexyAppBase.h"
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -84,6 +87,15 @@ static GLenum gVertexMode;
 static GLuint gProgram;
 static GLuint gVbo;
 static GLint gUfViewProjMtx, gUfTexture, gUfUseTexture, gUfUvBounds, gUfClampUvEnabled, gUfMixedBlend;
+
+// Post-process programs for iOS Retina output (ambient blur + CAS sharpening + safe fallback)
+static GLuint gPresentVbo = 0;
+static GLuint gPresentProgram = 0;
+static GLint gUfPresentTex = -1, gUfPresentTexelSize = -1, gUfPresentSharpen = -1, gUfPresentEdgeFeather = -1;
+static GLuint gBlurProgram = 0;
+static GLint gUfBlurTex = -1, gUfBlurUvRect = -1, gUfBlurDir = -1, gUfBlurApplyGrading = -1, gUfBlurBrightness = -1, gUfBlurMainRectUv = -1;
+static GLuint gFallbackPresentProgram = 0;
+static GLint gUfFallbackTex = -1, gUfFallbackUvRect = -1, gUfFallbackBrightness = -1;
 
 struct GfxDrawState
 {
@@ -353,6 +365,224 @@ static GLuint shaderLoad(const char *src)
 	glDeleteShader(frag);
 	return prog;
 }
+
+// Non-fatal shader compiler for optional post-process passes (safe fallback on any driver error)
+static GLuint shaderCompileOptional(const char *src, size_t srcLen, GLenum type)
+{
+	const char *versionLine = gDesktopGLFallback
+		? "#version 120\n"
+		: "#version 100\nprecision mediump float;\n";
+	const char *macros = (type == GL_VERTEX_SHADER)
+		? GLSL_VERT_MACROS "#define VERTEX\n"
+		: GLSL_FRAG_MACROS "#define FRAGMENT\n";
+
+	const GLchar *strings[3] = { versionLine, macros, src };
+	GLint lengths[3] = {
+		static_cast<GLint>(strlen(versionLine)),
+		static_cast<GLint>(strlen(macros)),
+		static_cast<GLint>(srcLen)
+	};
+
+	GLuint shader = glCreateShader(type);
+	if (shader == 0)
+		return 0;
+
+	glShaderSource(shader, 3, strings, lengths);
+	glCompileShader(shader);
+
+	GLint ok = 0;
+	glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+	if (!ok)
+	{
+		GLint logLen = 0;
+		glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &logLen);
+		if (logLen > 1)
+		{
+			std::vector<char> log(static_cast<size_t>(logLen));
+			glGetShaderInfoLog(shader, logLen, &logLen, log.data());
+			Sexy::LogErrorLn("Optional post-process shader compile failed: {}", log.data());
+		}
+		glDeleteShader(shader);
+		return 0;
+	}
+	return shader;
+}
+
+static GLuint shaderLoadOptional(const char *src)
+{
+	GLuint vert = shaderCompileOptional(src, strlen(src), GL_VERTEX_SHADER);
+	GLuint frag = shaderCompileOptional(src, strlen(src), GL_FRAGMENT_SHADER);
+	if (vert == 0 || frag == 0)
+	{
+		if (vert != 0)
+			glDeleteShader(vert);
+		if (frag != 0)
+			glDeleteShader(frag);
+		return 0;
+	}
+
+	GLuint prog = glCreateProgram();
+	if (prog == 0)
+	{
+		glDeleteShader(vert);
+		glDeleteShader(frag);
+		return 0;
+	}
+
+	glAttachShader(prog, vert);
+	glAttachShader(prog, frag);
+	glBindAttribLocation(prog, 0, "a_pos");
+	glBindAttribLocation(prog, 1, "a_uv");
+	glLinkProgram(prog);
+	glDeleteShader(vert);
+	glDeleteShader(frag);
+
+	GLint linked = 0;
+	glGetProgramiv(prog, GL_LINK_STATUS, &linked);
+	if (!linked)
+	{
+		GLint logLen = 0;
+		glGetProgramiv(prog, GL_INFO_LOG_LENGTH, &logLen);
+		if (logLen > 1)
+		{
+			std::vector<char> log(static_cast<size_t>(logLen));
+			glGetProgramInfoLog(prog, logLen, &logLen, log.data());
+			Sexy::LogErrorLn("Optional post-process shader link failed: {}", log.data());
+		}
+		glDeleteProgram(prog);
+		return 0;
+	}
+	return prog;
+}
+
+// Ultra-minimal passthrough fallback shader (strictly GLSL ES 1.00 / GLSL 1.20)
+static constexpr const char *PRESENT_FALLBACK_SHADER_CODE = R"DELIMITER(
+V2F vec2 v_uv;
+
+#ifdef VERTEX
+	uniform vec4 u_uvRect;
+	VERT_IN vec2 a_pos;
+	VERT_IN vec2 a_uv;
+	void main() {
+		v_uv = mix(u_uvRect.xy, u_uvRect.zw, a_uv);
+		gl_Position = vec4(a_pos, 0.0, 1.0);
+	}
+#endif
+#ifdef FRAGMENT
+	uniform sampler2D u_texture;
+	uniform float u_brightness;
+	void main() {
+		vec3 col = TEX2D(u_texture, clamp(v_uv, vec2(0.0), vec2(1.0))).rgb;
+		FRAG_OUT = vec4(col * u_brightness, 1.0);
+	}
+#endif
+)DELIMITER";
+
+// Main Retina output shader with lightweight CAS-style contrast-adaptive sharpening
+static constexpr const char *PRESENT_CAS_SHADER_CODE = R"DELIMITER(
+V2F vec2 v_uv;
+
+#ifdef VERTEX
+	VERT_IN vec2 a_pos;
+	VERT_IN vec2 a_uv;
+	void main() {
+		v_uv = a_uv;
+		gl_Position = vec4(a_pos, 0.0, 1.0);
+	}
+#endif
+#ifdef FRAGMENT
+	uniform sampler2D u_texture;
+	uniform vec2 u_texelSize;
+	uniform float u_sharpenStrength;
+	uniform float u_edgeFeather;
+
+	void main() {
+		vec2 uv = clamp(v_uv, vec2(0.0), vec2(1.0));
+		vec3 col = TEX2D(u_texture, uv).rgb;
+
+		if (u_sharpenStrength > 0.001) {
+			vec2 dx = vec2(u_texelSize.x, 0.0);
+			vec2 dy = vec2(0.0, u_texelSize.y);
+
+			vec3 n = TEX2D(u_texture, clamp(uv - dy, vec2(0.0), vec2(1.0))).rgb;
+			vec3 s = TEX2D(u_texture, clamp(uv + dy, vec2(0.0), vec2(1.0))).rgb;
+			vec3 w = TEX2D(u_texture, clamp(uv - dx, vec2(0.0), vec2(1.0))).rgb;
+			vec3 e = TEX2D(u_texture, clamp(uv + dx, vec2(0.0), vec2(1.0))).rgb;
+
+			vec3 minRgb = min(col, min(min(n, s), min(w, e)));
+			vec3 maxRgb = max(col, max(max(n, s), max(w, e)));
+
+			vec3 amp = clamp(min(minRgb, vec3(1.0) - maxRgb) / max(maxRgb, vec3(0.0001)), 0.0, 1.0);
+			amp = sqrt(amp);
+
+			vec3 weight = amp * (-0.125 * u_sharpenStrength);
+			vec3 rcpWeight = vec3(1.0) / (vec3(1.0) + 4.0 * weight);
+			col = clamp(((n + s + w + e) * weight + col) * rcpWeight, 0.0, 1.0);
+		}
+
+		if (u_edgeFeather > 0.5) {
+			float edgeDist = min(uv.x, 1.0 - uv.x);
+			float borderShade = mix(0.88, 1.0, smoothstep(0.0, u_texelSize.x * 4.0, edgeDist));
+			col *= borderShade;
+		}
+
+		FRAG_OUT = vec4(col, 1.0);
+	}
+#endif
+)DELIMITER";
+
+// 2-pass separable 9-tap Gaussian blur + Aspect-Fill + dimming + vignette + soft frame drop shadow
+static constexpr const char *AMBIENT_BLUR_SHADER_CODE = R"DELIMITER(
+V2F vec2 v_uv;
+V2F vec2 v_screenUv;
+
+#ifdef VERTEX
+	uniform vec4 u_uvRect;
+	VERT_IN vec2 a_pos;
+	VERT_IN vec2 a_uv;
+	void main() {
+		v_screenUv = a_uv;
+		v_uv = mix(u_uvRect.xy, u_uvRect.zw, a_uv);
+		gl_Position = vec4(a_pos, 0.0, 1.0);
+	}
+#endif
+#ifdef FRAGMENT
+	uniform sampler2D u_texture;
+	uniform vec2 u_blurDir;
+	uniform int u_applyGrading;
+	uniform float u_brightness;
+	uniform vec4 u_mainRectUv;
+
+	vec3 sampleSafe(vec2 uv) {
+		return TEX2D(u_texture, clamp(uv, vec2(0.002), vec2(0.998))).rgb;
+	}
+
+	void main() {
+		vec3 col = sampleSafe(v_uv) * 0.2270270;
+		col += (sampleSafe(v_uv + u_blurDir * 1.0) + sampleSafe(v_uv - u_blurDir * 1.0)) * 0.1945946;
+		col += (sampleSafe(v_uv + u_blurDir * 2.0) + sampleSafe(v_uv - u_blurDir * 2.0)) * 0.1216216;
+		col += (sampleSafe(v_uv + u_blurDir * 3.0) + sampleSafe(v_uv - u_blurDir * 3.0)) * 0.0540541;
+		col += (sampleSafe(v_uv + u_blurDir * 4.0) + sampleSafe(v_uv - u_blurDir * 4.0)) * 0.0162162;
+
+		if (u_applyGrading != 0) {
+			vec2 centered = (v_screenUv - vec2(0.5)) * 2.0;
+			float vignette = clamp(1.0 - dot(centered, centered) * 0.22, 0.56, 1.0);
+			col *= (u_brightness * vignette);
+
+			// Soft outer drop-shadow around the centered 800x600 main frame
+			float dLeft = max(0.0, u_mainRectUv.x - v_screenUv.x);
+			float dRight = max(0.0, v_screenUv.x - u_mainRectUv.z);
+			float dBot = max(0.0, u_mainRectUv.y - v_screenUv.y);
+			float dTop = max(0.0, v_screenUv.y - u_mainRectUv.w);
+			float edgeDist = max(max(dLeft, dRight), max(dBot, dTop));
+			float shadow = mix(0.56, 1.0, smoothstep(0.0, 0.028, edgeDist));
+			col *= shadow;
+		}
+
+		FRAG_OUT = vec4(col, 1.0);
+	}
+#endif
+)DELIMITER";
 
 // Orthographic projection
 static void MakeOrthoMatrix(float l, float r, float b, float t, float n, float f, float* m)
@@ -708,6 +938,7 @@ void TextureData::CreateTextures(MemoryImage *theImage)
 	PixelFormat aFormat = PixelFormat_A8R8G8B8;
 	theImage->CommitBits();
 
+#if !PVZP_TARGET_IOS
 	if (!theImage->mHasAlpha && !theImage->mHasTrans
 		&& (gSupportedPixelFormats & PixelFormat_R5G6B5)
 		&& !(theImage->mRenderFlags & RenderImageFlag_UseA8R8G8B8))
@@ -717,6 +948,7 @@ void TextureData::CreateTextures(MemoryImage *theImage)
 		&& aFormat == PixelFormat_A8R8G8B8
 		&& (gSupportedPixelFormats & PixelFormat_A4R4G4B4))
 		aFormat = PixelFormat_A4R4G4B4;
+#endif
 
 	if (aFormat == PixelFormat_A8R8G8B8 && !(gSupportedPixelFormats & PixelFormat_A8R8G8B8))
 		aFormat = PixelFormat_A4R4G4B4;
@@ -833,7 +1065,11 @@ static constexpr float kDefaultUvBounds[4] = { 0.f, 0.f, 1.f, 1.f };
 static void GfxBindTexture(GLuint tex, const float *uvBounds = kDefaultUvBounds, bool clampUv = true)
 {
 	gDrawState.texture = tex;
+#if PVZP_TARGET_IOS
+	gDrawState.filter = GL_LINEAR;
+#else
 	gDrawState.filter = gLinearFilter ? GL_LINEAR : GL_NEAREST;
+#endif
 	gDrawState.clampUv = clampUv ? 1 : 0;
 	memcpy(gDrawState.uvBounds, uvBounds, sizeof(gDrawState.uvBounds));
 }
@@ -1167,6 +1403,17 @@ GLInterface::GLInterface(SexyAppBase* theApp)
 	mNextCursorX = mNextCursorY = 0;
 	mCursorX = mCursorY = 0;
 
+	mSystemFBO = 0;
+	mOffscreenFBO = 0;
+	mOffscreenTex = 0;
+	mOffscreenWidth = 0;
+	mOffscreenHeight = 0;
+	mBlurFBO = 0;
+	mBlurTex = 0;
+	mBlurWidth = 0;
+	mBlurHeight = 0;
+	mUseOffscreenFBO = false;
+
 	gVertexMode  = (GLenum)-1;
 	gNumVertices = 0;
 	gDrawCommands.clear();
@@ -1178,11 +1425,311 @@ GLInterface::GLInterface(SexyAppBase* theApp)
 GLInterface::~GLInterface()
 {
 	mScreenImage.reset();
-	Flush();
+	GfxFlush();
+	DestroyOffscreenBuffers();
+	if (gPresentProgram != 0)
+	{
+		glDeleteProgram(gPresentProgram);
+		gPresentProgram = 0;
+	}
+	if (gBlurProgram != 0)
+	{
+		glDeleteProgram(gBlurProgram);
+		gBlurProgram = 0;
+	}
+	if (gFallbackPresentProgram != 0)
+	{
+		glDeleteProgram(gFallbackPresentProgram);
+		gFallbackPresentProgram = 0;
+	}
+	if (gPresentVbo != 0)
+	{
+		glDeleteBuffers(1, &gPresentVbo);
+		gPresentVbo = 0;
+	}
 	for (auto *img : mImageSet)
 	{
 		delete img->mRenderData;
 		img->mRenderData = nullptr;
+	}
+}
+
+void GLInterface::DestroyOffscreenBuffers()
+{
+	if (mOffscreenFBO != 0 || mBlurFBO != 0)
+	{
+		glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(mSystemFBO));
+	}
+	if (mBlurFBO != 0)
+	{
+		glDeleteFramebuffers(1, &mBlurFBO);
+		mBlurFBO = 0;
+	}
+	if (mBlurTex != 0)
+	{
+		glDeleteTextures(1, &mBlurTex);
+		mBlurTex = 0;
+	}
+	if (mOffscreenFBO != 0)
+	{
+		glDeleteFramebuffers(1, &mOffscreenFBO);
+		mOffscreenFBO = 0;
+	}
+	if (mOffscreenTex != 0)
+	{
+		glDeleteTextures(1, &mOffscreenTex);
+		mOffscreenTex = 0;
+	}
+	mOffscreenWidth = 0;
+	mOffscreenHeight = 0;
+	mBlurWidth = 0;
+	mBlurHeight = 0;
+	mUseOffscreenFBO = false;
+}
+
+void GLInterface::EnsureOffscreenBuffers(int theWidth, int theHeight)
+{
+	if (theWidth <= 0 || theHeight <= 0 || gPresentVbo == 0 || (gPresentProgram == 0 && gFallbackPresentProgram == 0))
+	{
+		DestroyOffscreenBuffers();
+		return;
+	}
+
+	const int aMaxDim = std::max(64, MAX_TEXTURE_SIZE);
+	const int aTargetW = std::clamp(theWidth, 1, aMaxDim);
+	const int aTargetH = std::clamp(theHeight, 1, aMaxDim);
+
+	GLint aCurrentFbo = 0;
+	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &aCurrentFbo);
+	if (aCurrentFbo != static_cast<GLint>(mOffscreenFBO) && aCurrentFbo != static_cast<GLint>(mBlurFBO))
+		mSystemFBO = aCurrentFbo;
+
+	if (mUseOffscreenFBO && mOffscreenFBO != 0 && mOffscreenTex != 0
+		&& mOffscreenWidth == aTargetW && mOffscreenHeight == aTargetH)
+	{
+		return;
+	}
+
+	DestroyOffscreenBuffers();
+
+	glActiveTexture(GL_TEXTURE0);
+	glGenTextures(1, &mOffscreenTex);
+	glBindTexture(GL_TEXTURE_2D, mOffscreenTex);
+	// GLES 2.0 NPOT textures strictly require CLAMP_TO_EDGE and non-mipmapped filtering.
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, aTargetW, aTargetH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+	glGenFramebuffers(1, &mOffscreenFBO);
+	glBindFramebuffer(GL_FRAMEBUFFER, mOffscreenFBO);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, mOffscreenTex, 0);
+
+	if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+	{
+		Sexy::LogErrorLn("Offscreen Retina FBO incomplete ({}x{}), falling back to direct rendering.", aTargetW, aTargetH);
+		DestroyOffscreenBuffers();
+		gAppliedTextureValid = false;
+		return;
+	}
+
+	mOffscreenWidth = aTargetW;
+	mOffscreenHeight = aTargetH;
+	mUseOffscreenFBO = true;
+
+	glViewport(0, 0, mOffscreenWidth, mOffscreenHeight);
+	glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+	glClear(GL_COLOR_BUFFER_BIT);
+
+	// Quarter-resolution intermediate FBO for buttery-smooth 2-pass separable Gaussian ambient blur
+	const int aBlurW = std::clamp(aTargetW / 4, 64, 512);
+	const int aBlurH = std::clamp(aTargetH / 4, 64, 512);
+	glGenTextures(1, &mBlurTex);
+	glBindTexture(GL_TEXTURE_2D, mBlurTex);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, aBlurW, aBlurH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+
+	glGenFramebuffers(1, &mBlurFBO);
+	glBindFramebuffer(GL_FRAMEBUFFER, mBlurFBO);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, mBlurTex, 0);
+
+	if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+	{
+		glBindFramebuffer(GL_FRAMEBUFFER, mOffscreenFBO);
+		glDeleteFramebuffers(1, &mBlurFBO);
+		glDeleteTextures(1, &mBlurTex);
+		mBlurFBO = 0;
+		mBlurTex = 0;
+		mBlurWidth = 0;
+		mBlurHeight = 0;
+	}
+	else
+	{
+		mBlurWidth = aBlurW;
+		mBlurHeight = aBlurH;
+	}
+
+	glBindFramebuffer(GL_FRAMEBUFFER, mOffscreenFBO);
+	glViewport(0, 0, mOffscreenWidth, mOffscreenHeight);
+	gAppliedTextureValid = false;
+}
+
+void GLInterface::RestoreSceneGLState()
+{
+	const DisplayMetrics& aMetrics = GetDisplayMetrics();
+
+	glUseProgram(gProgram);
+	float ortho[16];
+	MakeOrthoMatrix(
+		aMetrics.mViewLeft,
+		aMetrics.mViewLeft + aMetrics.mViewWidth,
+		aMetrics.mViewHeight,
+		0.0f,
+		-10.0f,
+		10.0f,
+		ortho);
+	glUniformMatrix4fv(gUfViewProjMtx, 1, GL_FALSE, ortho);
+	glUniform1i(gUfTexture, 0);
+
+	glBindBuffer(GL_ARRAY_BUFFER, gVbo);
+	glVertexAttribPointer(0, 3, GL_FLOAT,        GL_FALSE, sizeof(GLVertex), (const void*)0);
+	glEnableVertexAttribArray(0);
+	glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE,  sizeof(GLVertex), (const void*)(sizeof(float) * 3));
+	glEnableVertexAttribArray(1);
+	glVertexAttribPointer(2, 2, GL_FLOAT,        GL_FALSE, sizeof(GLVertex), (const void*)(sizeof(float) * 3 + sizeof(uint32_t)));
+	glEnableVertexAttribArray(2);
+
+	glEnable(GL_BLEND);
+	gAppliedStateValid = false;
+	gAppliedTextureValid = false;
+}
+
+void GLInterface::PresentOffscreenFrame()
+{
+	const DisplayMetrics& aMetrics = GetDisplayMetrics();
+	const int physW = aMetrics.mPhysicalWidth;
+	const int physH = aMetrics.mPhysicalHeight;
+	const Rect& aMain = aMetrics.mMainViewportPhys;
+	const int glMainY = physH - aMain.mY - aMain.mHeight;
+	const bool aNeedAmbientBlur =
+		aMain.mX > 0 || aMain.mY > 0 || aMain.mWidth < physW || aMain.mHeight < physH;
+
+	glDisable(GL_BLEND);
+	glActiveTexture(GL_TEXTURE0);
+
+	glBindBuffer(GL_ARRAY_BUFFER, gPresentVbo);
+	glDisableVertexAttribArray(2);
+	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(float) * 4, (const void*)0);
+	glEnableVertexAttribArray(0);
+	glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(float) * 4, (const void*)(sizeof(float) * 2));
+	glEnableVertexAttribArray(1);
+
+	if (aNeedAmbientBlur)
+	{
+		// Compute Aspect-Fill UV crop so the blurred backdrop fills 100% of the screen without distortion
+		const float srcAspect = static_cast<float>(mOffscreenWidth) / static_cast<float>(std::max(mOffscreenHeight, 1));
+		const float dstAspect = static_cast<float>(physW) / static_cast<float>(std::max(physH, 1));
+		float uMin = 0.0f, uMax = 1.0f, vMin = 0.0f, vMax = 1.0f;
+		if (dstAspect > srcAspect)
+		{
+			const float vSpan = srcAspect / dstAspect;
+			vMin = 0.5f - vSpan * 0.5f;
+			vMax = 0.5f + vSpan * 0.5f;
+		}
+		else if (dstAspect < srcAspect)
+		{
+			const float uSpan = dstAspect / srcAspect;
+			uMin = 0.5f - uSpan * 0.5f;
+			uMax = 0.5f + uSpan * 0.5f;
+		}
+
+		const float mainUvX0 = static_cast<float>(aMain.mX) / static_cast<float>(physW);
+		const float mainUvY0 = static_cast<float>(glMainY) / static_cast<float>(physH);
+		const float mainUvX1 = static_cast<float>(aMain.mX + aMain.mWidth) / static_cast<float>(physW);
+		const float mainUvY1 = static_cast<float>(glMainY + aMain.mHeight) / static_cast<float>(physH);
+
+		if (gBlurProgram != 0 && mBlurFBO != 0 && mBlurTex != 0)
+		{
+			// Pass 1A: Downsample + horizontal 9-tap Gaussian into quarter-res blur FBO
+			glBindFramebuffer(GL_FRAMEBUFFER, mBlurFBO);
+			glViewport(0, 0, mBlurWidth, mBlurHeight);
+			glUseProgram(gBlurProgram);
+			glBindTexture(GL_TEXTURE_2D, mOffscreenTex);
+			glUniform1i(gUfBlurTex, 0);
+			glUniform4f(gUfBlurUvRect, 0.0f, 0.0f, 1.0f, 1.0f);
+			glUniform2f(gUfBlurDir, 2.0f / static_cast<float>(mBlurWidth), 0.0f);
+			glUniform1i(gUfBlurApplyGrading, 0);
+			glUniform1f(gUfBlurBrightness, 1.0f);
+			glUniform4f(gUfBlurMainRectUv, mainUvX0, mainUvY0, mainUvX1, mainUvY1);
+			glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+			// Pass 1B: Vertical 9-tap Gaussian + Aspect-Fill + dimming + vignette + soft edge shadow
+			glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(mSystemFBO));
+			glViewport(0, 0, physW, physH);
+			glBindTexture(GL_TEXTURE_2D, mBlurTex);
+			glUniform4f(gUfBlurUvRect, uMin, vMin, uMax, vMax);
+			glUniform2f(gUfBlurDir, 0.0f, 2.0f / static_cast<float>(mBlurHeight));
+			glUniform1i(gUfBlurApplyGrading, 1);
+			glUniform1f(gUfBlurBrightness, 0.50f);
+			glUniform4f(gUfBlurMainRectUv, mainUvX0, mainUvY0, mainUvX1, mainUvY1);
+			glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+		}
+		else if (gBlurProgram != 0)
+		{
+			// Single-pass blur fallback if quarter-res blur FBO was unavailable
+			glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(mSystemFBO));
+			glViewport(0, 0, physW, physH);
+			glUseProgram(gBlurProgram);
+			glBindTexture(GL_TEXTURE_2D, mOffscreenTex);
+			glUniform1i(gUfBlurTex, 0);
+			glUniform4f(gUfBlurUvRect, uMin, vMin, uMax, vMax);
+			glUniform2f(gUfBlurDir, 4.0f / static_cast<float>(mOffscreenWidth), 4.0f / static_cast<float>(mOffscreenHeight));
+			glUniform1i(gUfBlurApplyGrading, 1);
+			glUniform1f(gUfBlurBrightness, 0.50f);
+			glUniform4f(gUfBlurMainRectUv, mainUvX0, mainUvY0, mainUvX1, mainUvY1);
+			glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+		}
+		else if (gFallbackPresentProgram != 0)
+		{
+			// Safe passthrough dimmed Aspect-Fill fallback
+			glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(mSystemFBO));
+			glViewport(0, 0, physW, physH);
+			glUseProgram(gFallbackPresentProgram);
+			glBindTexture(GL_TEXTURE_2D, mOffscreenTex);
+			glUniform1i(gUfFallbackTex, 0);
+			glUniform4f(gUfFallbackUvRect, uMin, vMin, uMax, vMax);
+			glUniform1f(gUfFallbackBrightness, 0.48f);
+			glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+		}
+	}
+	else
+	{
+		glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(mSystemFBO));
+	}
+
+	// Pass 2: Crisp Retina main frame with optional lightweight CAS sharpening
+	glViewport(aMain.mX, glMainY, aMain.mWidth, aMain.mHeight);
+	glBindTexture(GL_TEXTURE_2D, mOffscreenTex);
+	if (gPresentProgram != 0)
+	{
+		glUseProgram(gPresentProgram);
+		glUniform1i(gUfPresentTex, 0);
+		glUniform2f(gUfPresentTexelSize, 1.0f / static_cast<float>(mOffscreenWidth), 1.0f / static_cast<float>(mOffscreenHeight));
+		glUniform1f(gUfPresentSharpen, gEnableSharpening ? 0.60f : 0.0f);
+		glUniform1f(gUfPresentEdgeFeather, aNeedAmbientBlur ? 1.0f : 0.0f);
+		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	}
+	else if (gFallbackPresentProgram != 0)
+	{
+		glUseProgram(gFallbackPresentProgram);
+		glUniform1i(gUfFallbackTex, 0);
+		glUniform4f(gUfFallbackUvRect, 0.0f, 0.0f, 1.0f, 1.0f);
+		glUniform1f(gUfFallbackBrightness, 1.0f);
+		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 	}
 }
 
@@ -1219,53 +1766,101 @@ void GLInterface::Remove3DData(MemoryImage* theImage)
 
 GLImage* GLInterface::GetScreenImage() { return mScreenImage.get(); }
 
-void GLInterface::UpdateViewport()
+bool GLInterface::SyncDisplayState(bool theNotifyWidgetManager)
 {
 	GfxFlush();
-	int vx = 0, vy = 0, vw, vh;
 
 #ifdef __SWITCH__
 	int width = 1280, height = 720;
+	int windowWidth = width, windowHeight = height;
+	Rect aSafeWin(0, 0, windowWidth, windowHeight);
 #else
-	int width, height;
+	if (!mApp->mWindow)
+		return false;
+
+	int width = 0, height = 0;
 	SDL_GetWindowSizeInPixels(mApp->mWindow.get(), &width, &height);
-#endif
 	if (width <= 0 || height <= 0)
-		return;
+		return false;
 
 	int windowWidth = width, windowHeight = height;
-#ifndef __SWITCH__
 	SDL_GetWindowSize(mApp->mWindow.get(), &windowWidth, &windowHeight);
-#endif
 	if (windowWidth <= 0 || windowHeight <= 0)
-		return;
+		return false;
 
-	vw = width; vh = height;
+	Rect aSafeWin(0, 0, windowWidth, windowHeight);
+	SDL_Rect aSafeSDL{};
+	if (SDL_GetWindowSafeArea(mApp->mWindow.get(), &aSafeSDL) && aSafeSDL.w > 0 && aSafeSDL.h > 0)
+		aSafeWin = Rect(aSafeSDL.x, aSafeSDL.y, aSafeSDL.w, aSafeSDL.h);
+#endif
 
-	// Letterbox to 4:3
-	if (width * 3 > height * 4)
+	const bool aEnableImmersive = (PVZP_TARGET_IOS != 0);
+	const bool aWantsWidescreen = mApp->WantsWidescreenMode();
+	const int aBackdropLeft = mApp->GetWidescreenBackdropLeft();
+	const int aBackdropWidth = mApp->GetWidescreenBackdropWidth();
+
+	const bool aChanged = UpdateDisplayMetrics(
+		width,
+		height,
+		windowWidth,
+		windowHeight,
+		aSafeWin,
+		aWantsWidescreen,
+		aBackdropLeft,
+		aBackdropWidth,
+		aEnableImmersive);
+
+	const DisplayMetrics& aMetrics = GetDisplayMetrics();
+	mPresentationRect = aMetrics.mMainViewportWindow;
+
+	if (aEnableImmersive)
 	{
-		vw = height * 4 / 3;
-		vx = (width - vw) / 2;
+		EnsureOffscreenBuffers(aMetrics.mMainViewportPhys.mWidth, aMetrics.mMainViewportPhys.mHeight);
 	}
-	else if (width * 3 < height * 4)
+	else if (mUseOffscreenFBO)
 	{
-		vh = width * 3 / 4;
-		vy = (height - vh) / 2;
+		DestroyOffscreenBuffers();
 	}
 
-	glViewport(vx, vy, vw, vh);
-	mPresentationRect = Rect(
-		windowWidth * vx / width,
-		windowHeight * vy / height,
-		windowWidth * vw / width,
-		windowHeight * vh / height);
+	if (mUseOffscreenFBO)
+	{
+		glBindFramebuffer(GL_FRAMEBUFFER, mOffscreenFBO);
+		glViewport(0, 0, mOffscreenWidth, mOffscreenHeight);
+	}
+	else
+	{
+		const Rect& aMain = aMetrics.mMainViewportPhys;
+		const int glY = aMetrics.mPhysicalHeight - aMain.mY - aMain.mHeight;
+		glViewport(aMain.mX, glY, aMain.mWidth, aMain.mHeight);
+	}
+
+	RestoreSceneGLState();
+
+	if (aChanged && theNotifyWidgetManager && mApp->mWidgetManager != nullptr)
+	{
+		mApp->mWidgetManager->Resize(mApp->mScreenBounds, mPresentationRect);
+		mApp->mWidgetManager->MarkAllDirty();
+	}
+
+	return aChanged;
+}
+
+void GLInterface::BeginFrame()
+{
+	SyncDisplayState(true);
+}
+
+void GLInterface::UpdateViewport()
+{
+	SyncDisplayState(false);
 }
 
 int GLInterface::Init(bool IsWindowed)
 {
 	GfxFlush();
 	PlatformGLInit();
+
+	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &mSystemFBO);
 
 	gProgram = shaderLoad(SHADER_CODE);
 	if (gProgram == 0)
@@ -1276,6 +1871,45 @@ int GLInterface::Init(bool IsWindowed)
 	gUfUvBounds    = glGetUniformLocation(gProgram, "u_uvBounds");
 	gUfClampUvEnabled = glGetUniformLocation(gProgram, "u_clampUvEnabled");
 	gUfMixedBlend  = glGetUniformLocation(gProgram, "u_mixedBlend");
+
+	// Compile optional post-process shaders (non-fatal; safe fallback on any failure)
+	static constexpr float kQuadVerts[16] = {
+		-1.0f, -1.0f, 0.0f, 0.0f,
+		-1.0f,  1.0f, 0.0f, 1.0f,
+		 1.0f, -1.0f, 1.0f, 0.0f,
+		 1.0f,  1.0f, 1.0f, 1.0f
+	};
+	glGenBuffers(1, &gPresentVbo);
+	glBindBuffer(GL_ARRAY_BUFFER, gPresentVbo);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(kQuadVerts), kQuadVerts, GL_STATIC_DRAW);
+
+	gFallbackPresentProgram = shaderLoadOptional(PRESENT_FALLBACK_SHADER_CODE);
+	if (gFallbackPresentProgram != 0)
+	{
+		gUfFallbackTex        = glGetUniformLocation(gFallbackPresentProgram, "u_texture");
+		gUfFallbackUvRect     = glGetUniformLocation(gFallbackPresentProgram, "u_uvRect");
+		gUfFallbackBrightness = glGetUniformLocation(gFallbackPresentProgram, "u_brightness");
+	}
+
+	gPresentProgram = shaderLoadOptional(PRESENT_CAS_SHADER_CODE);
+	if (gPresentProgram != 0)
+	{
+		gUfPresentTex         = glGetUniformLocation(gPresentProgram, "u_texture");
+		gUfPresentTexelSize   = glGetUniformLocation(gPresentProgram, "u_texelSize");
+		gUfPresentSharpen     = glGetUniformLocation(gPresentProgram, "u_sharpenStrength");
+		gUfPresentEdgeFeather = glGetUniformLocation(gPresentProgram, "u_edgeFeather");
+	}
+
+	gBlurProgram = shaderLoadOptional(AMBIENT_BLUR_SHADER_CODE);
+	if (gBlurProgram != 0)
+	{
+		gUfBlurTex          = glGetUniformLocation(gBlurProgram, "u_texture");
+		gUfBlurUvRect       = glGetUniformLocation(gBlurProgram, "u_uvRect");
+		gUfBlurDir          = glGetUniformLocation(gBlurProgram, "u_blurDir");
+		gUfBlurApplyGrading = glGetUniformLocation(gBlurProgram, "u_applyGrading");
+		gUfBlurBrightness   = glGetUniformLocation(gBlurProgram, "u_brightness");
+		gUfBlurMainRectUv   = glGetUniformLocation(gBlurProgram, "u_mainRectUv");
+	}
 
 	glGenBuffers(1, &gVbo);
 	glBindBuffer(GL_ARRAY_BUFFER, gVbo);
@@ -1301,7 +1935,7 @@ int GLInterface::Init(bool IsWindowed)
 	gMaxTextureWidth  = aMaxSize;
 	gMaxTextureHeight = aMaxSize;
 	gSupportedPixelFormats = PixelFormat_A8R8G8B8 | PixelFormat_A4R4G4B4 | PixelFormat_R5G6B5 | PixelFormat_Palette8;
-	gLinearFilter = false;
+	gLinearFilter = (PVZP_TARGET_IOS != 0);
 
 	glUseProgram(gProgram);
 	float ortho[16];
@@ -1362,6 +1996,24 @@ bool GLInterface::PreDraw()
 void GLInterface::Flush()
 {
 	GfxFlush();
+
+	if (mUseOffscreenFBO && mOffscreenFBO != 0 && mOffscreenTex != 0)
+	{
+		PresentOffscreenFrame();
+#ifdef __SWITCH__
+		eglSwapBuffers(mApp->mWindow, mApp->mSurface);
+#else
+		SDL_GL_SwapWindow(mApp->mWindow.get());
+#endif
+		// Rebind offscreen FBO and clear for the next frame
+		glBindFramebuffer(GL_FRAMEBUFFER, mOffscreenFBO);
+		glViewport(0, 0, mOffscreenWidth, mOffscreenHeight);
+		glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+		glClear(GL_COLOR_BUFFER_BIT);
+		RestoreSceneGLState();
+		return;
+	}
+
 #ifdef __SWITCH__
 	eglSwapBuffers(mApp->mWindow, mApp->mSurface);
 #else
@@ -1398,6 +2050,9 @@ bool GLInterface::RecoverBits(MemoryImage* theImage)
 	if (data->mBitsChangedCount != theImage->mBitsChangedCount) return false;
 	if (data->mPixelFormat != PixelFormat_A8R8G8B8 && !theImage->mFilePath.empty()) return false;
 
+	GLint aPrevFbo = 0;
+	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &aPrevFbo);
+
 	for (int row = 0; row < data->mTexVecHeight; row++)
 	{
 		for (int col = 0; col < data->mTexVecWidth; col++)
@@ -1419,7 +2074,7 @@ bool GLInterface::RecoverBits(MemoryImage* theImage)
 
 			if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
 			{
-				glBindFramebuffer(GL_FRAMEBUFFER, 0);
+				glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(aPrevFbo));
 				glDeleteFramebuffers(1, &fbo);
 				return false;
 			}
@@ -1427,7 +2082,7 @@ bool GLInterface::RecoverBits(MemoryImage* theImage)
 			std::vector<uint32_t> buf(w * h);
 			glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, buf.data());
 
-			glBindFramebuffer(GL_FRAMEBUFFER, 0);
+			glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(aPrevFbo));
 			glDeleteFramebuffers(1, &fbo);
 
 			uint32_t* dst = theImage->GetBits() + offy * theImage->GetWidth() + offx;

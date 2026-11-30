@@ -57,6 +57,7 @@
 #include "Lawn/Widget/CreditScreen.h"
 #include "PvzpLib/EffectSystem.h"
 #include "PvzpLib/FilterEffect.h"
+#include "graphics/DisplayLayout.h"
 #include "graphics/Graphics.h"
 #include "PvzpLib/PvzpStringFile.h"
 #include "Lawn/Widget/AlmanacDialog.h"
@@ -305,7 +306,7 @@ void LawnApp::GotFocus()
 
 void LawnApp::LostFocus()
 {
-#if (defined(__ANDROID__) && !defined(__TERMUX__)) || defined(__IPHONEOS__)
+#if (defined(__ANDROID__) && !defined(__TERMUX__)) || defined(__IPHONEOS__) || PVZP_TARGET_IOS
 	if (!mCheatKeys && CanPauseNow())
 	{
 		DoPauseDialog();
@@ -1784,6 +1785,37 @@ void LawnApp::PreDisplayHook()
 	SexyApp::PreDisplayHook();
 }
 
+bool LawnApp::WantsWidescreenMode() const
+{
+	if (!mBoard)
+		return false;
+
+	// 800x600 fullscreen overlays (Store / Almanac) always use centered + ambient blur mode
+	if (mDialogMap.contains(static_cast<int>(Dialogs::DIALOG_STORE)) ||
+		mDialogMap.contains(static_cast<int>(Dialogs::DIALOG_ALMANAC)))
+		return false;
+
+	if (mGameScene != GameScenes::SCENE_PLAYING &&
+		mGameScene != GameScenes::SCENE_LEVEL_INTRO &&
+		mGameScene != GameScenes::SCENE_ZOMBIES_WON)
+		return false;
+
+	if (mGameMode == GameMode::GAMEMODE_UPSELL || mGameMode == GameMode::GAMEMODE_INTRO)
+		return false;
+
+	return mBoard->SupportsWidescreenBackdrop();
+}
+
+int LawnApp::GetWidescreenBackdropWidth() const
+{
+	return mBoard ? mBoard->GetBackdropWidth() : 1400;
+}
+
+int LawnApp::GetWidescreenBackdropLeft() const
+{
+	return -BOARD_OFFSET;
+}
+
 
 void LawnApp::ButtonPress(int) {}
 void LawnApp::ButtonDownTick(int) {}
@@ -1820,7 +1852,7 @@ void LawnApp::ButtonDepress(int theId)
 
 		case Dialogs::DIALOG_QUIT:
 			KillDialog(Dialogs::DIALOG_QUIT);
-#if !defined(__IPHONEOS__) // iOS apps must not quit or programmatically return to the Home screen.
+#if !defined(__IPHONEOS__) && !PVZP_TARGET_IOS // iOS apps must not quit or programmatically return to the Home screen.
 			CloseRequestAsync();
 #endif
 			return;

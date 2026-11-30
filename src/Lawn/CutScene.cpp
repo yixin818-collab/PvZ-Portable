@@ -45,6 +45,7 @@
 #include "../PvzpLib/PvzpParticle.h"
 #include "../PvzpLib/EffectSystem.h"
 #include "../PvzpLib/PvzpStringFile.h"
+#include "graphics/DisplayLayout.h"
 #include "misc/PerfTimer.h"
 #include "widget/WidgetManager.h"
 #include <algorithm>
@@ -874,7 +875,7 @@ void CutScene::StartLevelIntro()
 
 	if (IsScrolledLeftAtStart())
 	{
-		mBoard->Move(220, 0);
+		mBoard->Move(Sexy::ClampBoardPanX(220), 0);
 	}
 	if (IsNonScrollingCutscene() && mCrazyDaveTime == 0)
 	{
@@ -966,7 +967,7 @@ void CutScene::CancelIntro()
 		mCutsceneTime = TimeSeedChoserSlideOnEnd + mCrazyDaveTime - 20;
 		if (!IsNonScrollingCutscene())
 		{
-			mBoard->Move(mApp->mWidth - BOARD_IMAGE_WIDTH_OFFSET, 0);
+			mBoard->Move(Sexy::ClampBoardPanX(mApp->mWidth - BOARD_IMAGE_WIDTH_OFFSET), 0);
 		}
 		if (mBoard->mAdvice->mMessageStyle == MessageStyle::MESSAGE_STYLE_HOUSE_NAME)
 		{
@@ -1015,7 +1016,7 @@ void CutScene::CancelIntro()
 		}
 		if (!mApp->IsChallengeWithoutSeedBank())
 		{
-			mBoard->mSeedBank->Move(SEED_BANK_OFFSET_X_END, 0);
+			mBoard->mSeedBank->Move(mBoard->GetBattleSeedBankX(), mBoard->GetBattleSeedBankY());
 		}
 
 		mBoard->mEnableGraveStones = true;
@@ -1128,16 +1129,17 @@ void CutScene::AnimateBoard()
 		}
 	}
 
-	// Pan the board right
-	int aBoardOffset = IsScrolledLeftAtStart() ? BOARD_OFFSET : 0;
+	// Pan the board right (clamped within [0, 1400] backdrop in widescreen mode)
+	int aStartBoardX = Sexy::ClampBoardPanX(IsScrolledLeftAtStart() ? BOARD_OFFSET : 0);
+	int aRightPanBoardX = Sexy::ClampBoardPanX(mApp->mWidth - BOARD_IMAGE_WIDTH_OFFSET);
 	if (mCutsceneTime <= aTimePanRightStart)
 	{
-		mBoard->Move(aBoardOffset, 0);
+		mBoard->Move(aStartBoardX, 0);
 	}
 	if (mCutsceneTime > aTimePanRightStart && mCutsceneTime <= aTimePanRightEnd)
 	{
-		int aPanOffset = CalcPosition(aTimePanRightStart, aTimePanRightEnd, -aBoardOffset, BOARD_IMAGE_WIDTH_OFFSET - mApp->mWidth);
-		mBoard->Move(-aPanOffset, 0);
+		int aPanBoardX = CalcPosition(aTimePanRightStart, aTimePanRightEnd, aStartBoardX, aRightPanBoardX);
+		mBoard->Move(aPanBoardX, 0);
 	}
 
 	// Seed chooser animation
@@ -1166,8 +1168,8 @@ void CutScene::AnimateBoard()
 	// Pan the board left
 	if (mCutsceneTime > aTimePanLeftStart)
 	{
-		int aPanOffset = CalcPosition(aTimePanLeftStart, aTimePanLeftEnd, BOARD_IMAGE_WIDTH_OFFSET - mApp->mWidth, 0);
-		mBoard->Move(-aPanOffset, 0);
+		int aPanBoardX = CalcPosition(aTimePanLeftStart, aTimePanLeftEnd, aRightPanBoardX, 0);
+		mBoard->Move(aPanBoardX, 0);
 	}
 
 	// Seed bank animation
@@ -1180,14 +1182,14 @@ void CutScene::AnimateBoard()
 	int aTimeSeedBankOnEnd = TimeSeedBankOnEnd + aTimePrepareEnd + mCrazyDaveTime;
 	if (!mApp->IsChallengeWithoutSeedBank() && mCutsceneTime > aTimeSeedBankOnStart && mCutsceneTime <= aTimeSeedBankOnEnd)
 	{
-		int aSeedBankY = CalcPosition(aTimeSeedBankOnStart, aTimeSeedBankOnEnd, -IMAGE_SEEDBANK->GetHeight(), 0);
+		int aSeedBankY = CalcPosition(aTimeSeedBankOnStart, aTimeSeedBankOnEnd, -IMAGE_SEEDBANK->GetHeight(), mBoard->GetBattleSeedBankY());
 		mBoard->mSeedBank->Move(SEED_BANK_OFFSET_X, aSeedBankY);
 	}
 	int aTimeSeedBankRightStart = TimeSeedBankRightStart + mCrazyDaveTime;
 	int aTimeSeedBankRightEnd = TimeSeedBankRightEnd + mCrazyDaveTime;
 	if (mCutsceneTime > aTimeSeedBankRightStart)
 	{
-		int aSeedBankX = CalcPosition(aTimeSeedBankRightStart, aTimeSeedBankRightEnd, SEED_BANK_OFFSET_X, SEED_BANK_OFFSET_X_END);
+		int aSeedBankX = CalcPosition(aTimeSeedBankRightStart, aTimeSeedBankRightEnd, SEED_BANK_OFFSET_X, mBoard->GetBattleSeedBankX());
 		int aDarken = PvzpAnimateCurve(aTimeSeedBankRightStart, aTimeSeedBankRightEnd, mCutsceneTime, 255, 128, PvzpCurves::CURVE_EASE_OUT);
 		mBoard->mSeedBank->mCutSceneDarken = aDarken;
 		mBoard->mSeedBank->Move(aSeedBankX, mBoard->mSeedBank->mY);
@@ -1467,7 +1469,7 @@ void CutScene::UpdateZombiesWon()
 {
 	if (mCutsceneTime > LostTimePanRightStart && mCutsceneTime <= LostTimePanRightEnd)
 	{
-		mBoard->Move(CalcPosition(LostTimePanRightStart, LostTimePanRightEnd, 0, BOARD_OFFSET), 0);
+		mBoard->Move(CalcPosition(LostTimePanRightStart, LostTimePanRightEnd, 0, Sexy::ClampBoardPanX(BOARD_OFFSET)), 0);
 	}
 
 	if (mCutsceneTime == LostTimeBrainGraphicStart - 400 || mCutsceneTime == LostTimeBrainGraphicStart - 900)

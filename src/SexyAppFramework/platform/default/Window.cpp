@@ -25,6 +25,7 @@
 #include <utility>
 
 #include "SexyAppBase.h"
+#include "graphics/DisplayLayout.h"
 #include "graphics/GLInterface.h"
 #include "graphics/GLImage.h"
 #include "graphics/GLPlatform.h"
@@ -43,7 +44,7 @@ void SexyAppBase::MakeWindow()
 		// For Wayland's icon support on the game window
 		SDL_SetHint(SDL_HINT_APP_ID, "io.github.wszqkzqk.pvz-portable");
 
-#if (defined(__ANDROID__) && !defined(__TERMUX__)) || defined(__IPHONEOS__)
+#if (defined(__ANDROID__) && !defined(__TERMUX__)) || PVZP_TARGET_IOS
 		SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
 #endif
 
@@ -55,6 +56,9 @@ void SexyAppBase::MakeWindow()
 
 		SDL_WindowFlags winFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE
 			| SDL_WINDOW_HIGH_PIXEL_DENSITY | (!mIsWindowed ? SDL_WINDOW_FULLSCREEN : 0);
+#if PVZP_TARGET_IOS
+		winFlags |= SDL_WINDOW_FULLSCREEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#endif
 
 		// Try OpenGL ES 2.0 first (Linux, most Windows drivers, ANGLE, etc.)
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
@@ -67,7 +71,7 @@ void SexyAppBase::MakeWindow()
 		if (window)
 			context.reset(SDL_GL_CreateContext(window.get()));
 
-#if defined(__ANDROID__) || defined(__IPHONEOS__)
+#if defined(__ANDROID__) || PVZP_TARGET_IOS
 		// EGL/EAGL surface may be transiently unavailable on mobile
 		for (int retry = 0; !context && window && retry < 20; retry++)
 		{

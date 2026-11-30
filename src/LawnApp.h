@@ -210,6 +210,9 @@ public:
 	void							ModalOpen() override;
 	void							ModalClose() override;
 	void							PreDisplayHook() override;
+	bool							WantsWidescreenMode() const override;
+	int								GetWidescreenBackdropWidth() const override;
+	int								GetWidescreenBackdropLeft() const override;
 	bool							ChangeDirHook(const char* theIntendedPath) override;
 	virtual bool					NeedRegister();
 	virtual void					UpdateRegisterInfo();

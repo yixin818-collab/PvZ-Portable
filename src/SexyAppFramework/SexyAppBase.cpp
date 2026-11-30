@@ -61,6 +61,7 @@
 #include "widget/Widget.h"
 #include "misc/Debug.h"
 #include "misc/KeyCodes.h"
+#include "graphics/DisplayLayout.h"
 #include "graphics/GLInterface.h"
 #include "graphics/GLImage.h"
 #include "graphics/MemoryImage.h"
@@ -184,7 +185,7 @@ SexyAppBase::SexyAppBase()
 	{
 		mResourceDir = "";
 	}
-#elif defined(__IPHONEOS__)
+#elif defined(__IPHONEOS__) || PVZP_TARGET_IOS
 	// iOS: use Documents directory (visible in Files app via UIFileSharingEnabled)
 	const char* aDocuments = SDL_GetUserFolder(SDL_FOLDER_DOCUMENTS);
 	mResourceDir = aDocuments != nullptr ? aDocuments : "";
@@ -206,7 +207,7 @@ SexyAppBase::SexyAppBase()
 	mWidth = 640;
 	mHeight = 480;
 	mFullscreenBits = 16;
-#if defined(__IPHONEOS__) || (defined(__ANDROID__) && !defined(__TERMUX__)) || defined(__SWITCH__)
+#if defined(__IPHONEOS__) || PVZP_TARGET_IOS || (defined(__ANDROID__) && !defined(__TERMUX__)) || defined(__SWITCH__)
 	mIsWindowed = false;
 #else
 	mIsWindowed = true;
@@ -259,7 +260,7 @@ SexyAppBase::SexyAppBase()
 	mLastDrawTick = static_cast<uint32_t>(SDL_GetTicks());
 	mNextDrawTick = static_cast<uint32_t>(SDL_GetTicks());
 	mSysCursor = true;
-#if defined(__IPHONEOS__) || (defined(__ANDROID__) && !defined(__TERMUX__)) || defined(__SWITCH__)
+#if defined(__IPHONEOS__) || PVZP_TARGET_IOS || (defined(__ANDROID__) && !defined(__TERMUX__)) || defined(__SWITCH__)
 	mForceFullscreen = true;
 #else
 	mForceFullscreen = false;
@@ -1759,6 +1760,9 @@ bool SexyAppBase::DrawDirtyStuff()
 		mLastDrawWasEmpty = true;
 		return false;
 	}
+
+	if (mGLInterface != nullptr)
+		mGLInterface->BeginFrame();
 
 	mIsDrawing = true;
 	bool drewScreen = mWidgetManager->DrawScreen();

@@ -22,8 +22,10 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cmath>
 
 #include "SexyAppBase.h"
+#include "graphics/DisplayLayout.h"
 #include "graphics/GLInterface.h"
 #include "graphics/GLImage.h"
 #include "widget/WidgetManager.h"
@@ -172,6 +174,23 @@ EM_JS(int, WasmHasSoftKeyboardEvents, (), {
 #endif
 
 using namespace Sexy;
+
+static void RemapWindowEventCoords(SexyAppBase* theApp, float theWinX, float theWinY, int& theOutX, int& theOutY)
+{
+	if (Sexy::IsImmersiveFullscreenEnabled())
+	{
+		float aLogicalX = 0.0f;
+		float aLogicalY = 0.0f;
+		Sexy::WindowPointToLogical(theWinX, theWinY, aLogicalX, aLogicalY);
+		theOutX = static_cast<int>(std::lround(aLogicalX));
+		theOutY = static_cast<int>(std::lround(aLogicalY));
+		return;
+	}
+
+	theOutX = static_cast<int>(theWinX);
+	theOutY = static_cast<int>(theWinY);
+	theApp->mWidgetManager->RemapMouse(theOutX, theOutY);
+}
 
 // Map SDL_Keycode to internal KeyCode (Windows VK-compatible).
 static KeyCode SDLKeyToKeyCode(SDL_Keycode theSDLKey)
@@ -411,9 +430,10 @@ static void RecordDemoEvent(SexyAppBase* theApp, const SDL_Event& theEvent)
 		case SDL_EVENT_MOUSE_BUTTON_DOWN:
 		case SDL_EVENT_MOUSE_BUTTON_UP:
 		{
-			int x = static_cast<int>((theEvent.type == SDL_EVENT_MOUSE_MOTION) ? theEvent.motion.x : theEvent.button.x);
-			int y = static_cast<int>((theEvent.type == SDL_EVENT_MOUSE_MOTION) ? theEvent.motion.y : theEvent.button.y);
-			theApp->mWidgetManager->RemapMouse(x, y);
+			float aWinX = (theEvent.type == SDL_EVENT_MOUSE_MOTION) ? theEvent.motion.x : theEvent.button.x;
+			float aWinY = (theEvent.type == SDL_EVENT_MOUSE_MOTION) ? theEvent.motion.y : theEvent.button.y;
+			int x = 0, y = 0;
+			RemapWindowEventCoords(theApp, aWinX, aWinY, x, y);
 
 			RecordDemoMousePosition(theApp, x, y);
 
@@ -516,6 +536,20 @@ void SexyAppBase::StopTextInput()
 
 void SexyAppBase::SetTextInputRect(const Rect& theRect)
 {
+	if (Sexy::IsImmersiveFullscreenEnabled())
+	{
+		float x1 = 0.0f, y1 = 0.0f, x2 = 0.0f, y2 = 0.0f;
+		Sexy::LogicalToWindowPoint(static_cast<float>(theRect.mX), static_cast<float>(theRect.mY), x1, y1);
+		Sexy::LogicalToWindowPoint(static_cast<float>(theRect.mX + theRect.mWidth), static_cast<float>(theRect.mY + theRect.mHeight), x2, y2);
+		SDL_Rect aRect;
+		aRect.x = static_cast<int>(std::lround(x1));
+		aRect.y = static_cast<int>(std::lround(y1));
+		aRect.w = std::max(0, static_cast<int>(std::lround(x2 - x1)));
+		aRect.h = std::max(0, static_cast<int>(std::lround(y2 - y1)));
+		SDL_SetTextInputArea(mWindow.get(), &aRect, 0);
+		return;
+	}
+
 	const Rect& aLogical = mWidgetManager->mMouseDestRect;
 	const Rect& aPresent = mWidgetManager->mMouseSourceRect; // presentation/window coordinates, inverse of RemapMouse
 	if (aLogical.mWidth <= 0 || aLogical.mHeight <= 0)
@@ -597,6 +631,7 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 
 				case SDL_EVENT_WINDOW_RESIZED:
 				case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+				case SDL_EVENT_WINDOW_SAFE_AREA_CHANGED:
 					mGLInterface->UpdateViewport();
 					mWidgetManager->Resize(mScreenBounds, mGLInterface->mPresentationRect);
 					mWidgetManager->MarkAllDirty();
@@ -626,6 +661,7 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 
 			case SDL_EVENT_WINDOW_RESIZED:
 			case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+			case SDL_EVENT_WINDOW_SAFE_AREA_CHANGED:
 				mGLInterface->UpdateViewport();
 				mWidgetManager->Resize(mScreenBounds, mGLInterface->mPresentationRect);
 				mWidgetManager->MarkAllDirty();
@@ -653,8 +689,8 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 				{
 					float x, y;
 					SDL_GetMouseState(&x, &y);
-					int aX = static_cast<int>(x), aY = static_cast<int>(y);
-					mWidgetManager->RemapMouse(aX, aY);
+					int aX = 0, aY = 0;
+					RemapWindowEventCoords(this, x, y, aX, aY);
 					mMouseIn = true;
 					mWidgetManager->MouseMove(aX, aY);
 					EnforceCursor();
@@ -680,9 +716,8 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 				if (!mMouseIn)
 					mMouseIn = true;
 
-				int x = static_cast<int>(event.motion.x);
-				int y = static_cast<int>(event.motion.y);
-				mWidgetManager->RemapMouse(x, y);
+				int x = 0, y = 0;
+				RemapWindowEventCoords(this, event.motion.x, event.motion.y, x, y);
 
 				mLastUserInputTick = mLastTimerTime;
 
@@ -695,9 +730,8 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 				if (!mMouseIn)
 					mMouseIn = true;
 
-				int x = static_cast<int>(event.button.x);
-				int y = static_cast<int>(event.button.y);
-				mWidgetManager->RemapMouse(x, y);
+				int x = 0, y = 0;
+				RemapWindowEventCoords(this, event.button.x, event.button.y, x, y);
 
 				mLastUserInputTick = mLastTimerTime;
 
@@ -718,9 +752,8 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 				if (!mMouseIn)
 					mMouseIn = true;
 
-				int x = static_cast<int>(event.button.x);
-				int y = static_cast<int>(event.button.y);
-				mWidgetManager->RemapMouse(x, y);
+				int x = 0, y = 0;
+				RemapWindowEventCoords(this, event.button.x, event.button.y, x, y);
 
 				mLastUserInputTick = mLastTimerTime;
 

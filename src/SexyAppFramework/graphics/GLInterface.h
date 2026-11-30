@@ -205,7 +205,23 @@ public:
 	typedef std::list<SexyMatrix3> TransformStack;
 	TransformStack mTransformStack;
 
+	GLint					mSystemFBO;
+	GLuint					mOffscreenFBO;
+	GLuint					mOffscreenTex;
+	int						mOffscreenWidth;
+	int						mOffscreenHeight;
+	GLuint					mBlurFBO;
+	GLuint					mBlurTex;
+	int						mBlurWidth;
+	int						mBlurHeight;
+	bool					mUseOffscreenFBO;
+
 	void					SetDrawMode(int theDrawMode);
+	bool					SyncDisplayState(bool theNotifyWidgetManager);
+	void					EnsureOffscreenBuffers(int theWidth, int theHeight);
+	void					DestroyOffscreenBuffers();
+	void					PresentOffscreenFrame();
+	void					RestoreSceneGLState();
 
 public:
 	void					AddGLImage(GLImage* theDDImage);
@@ -217,6 +233,7 @@ public:
 	~GLInterface() override;
 
 	GLImage*				GetScreenImage();
+	void					BeginFrame();
 	void					UpdateViewport();
 	int						Init(bool IsWindowed);
 	bool					Redraw(Rect* theClipRect = nullptr);

@@ -441,6 +441,9 @@ public:
 	virtual void			ReadFromRegistry();
 	virtual Dialog*			NewDialog(int theDialogId, bool isModal, const std::string& theDialogHeader, const std::string& theDialogLines, const std::string& theDialogFooter, int theButtonMode);
 	virtual void			PreDisplayHook();
+	virtual bool			WantsWidescreenMode() const { return false; }
+	virtual int				GetWidescreenBackdropWidth() const { return 1400; }
+	virtual int				GetWidescreenBackdropLeft() const { return -220; }
 
 	// Public methods
 	virtual void			BeginPopup();

@@ -24,6 +24,7 @@
 
 #include "WidgetManager.h"
 #include "Widget.h"
+#include "graphics/DisplayLayout.h"
 #include "graphics/Graphics.h"
 #include "graphics/Image.h"
 #include "misc/KeyCodes.h"
@@ -31,6 +32,7 @@
 #include "SexyAppBase.h"
 #include "misc/PerfTimer.h"
 #include "misc/Debug.h"
+#include <cmath>
 
 using namespace Sexy;
 
@@ -214,6 +216,19 @@ void WidgetManager::DoMouseUps(Widget* theWidget, int theDownCode)
 
 void WidgetManager::RemapMouse(int& theX, int& theY)
 {
+	if (Sexy::IsImmersiveFullscreenEnabled())
+	{
+		float aLogicalX = 0.0f;
+		float aLogicalY = 0.0f;
+		Sexy::WindowPointToLogical(static_cast<float>(theX), static_cast<float>(theY), aLogicalX, aLogicalY);
+		theX = static_cast<int>(std::lround(aLogicalX));
+		theY = static_cast<int>(std::lround(aLogicalY));
+		return;
+	}
+
+	if (mMouseSourceRect.mWidth <= 0 || mMouseSourceRect.mHeight <= 0)
+		return;
+
 	theX = ( theX - mMouseSourceRect.mX ) * mMouseDestRect.mWidth / mMouseSourceRect.mWidth + mMouseDestRect.mX;
 	theY = ( theY - mMouseSourceRect.mY ) * mMouseDestRect.mHeight / mMouseSourceRect.mHeight + mMouseDestRect.mY;
 }

@@ -608,8 +608,8 @@ void Coin::UpdateCollected()
 	int aDestX, aDestY;
 	if (IsSun())
 	{
-		aDestX = 15;
-		aDestY = 0;
+		aDestX = (mBoard && mBoard->mSeedBank) ? (mBoard->mSeedBank->mX + 5) : 15;
+		aDestY = (mBoard && mBoard->mSeedBank) ? std::max(0, mBoard->mSeedBank->mY) : 0;
 	}
 	else if (IsMoney())
 	{

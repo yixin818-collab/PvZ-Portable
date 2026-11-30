@@ -23,6 +23,7 @@
  */
 
 #include "Graphics.h"
+#include "DisplayLayout.h"
 #include "Image.h"
 #include "Font.h"
 #include "GLImage.h"
@@ -37,6 +38,19 @@
 #include <algorithm>
 
 using namespace Sexy;
+
+static Rect GetDefaultClipRect(Image* theDestImage, bool theIs3D)
+{
+	if (theIs3D && Sexy::IsWidescreenBattleMode())
+	{
+		const Sexy::DisplayMetrics& aMetrics = Sexy::GetDisplayMetrics();
+		int aLeft = static_cast<int>(floorf(aMetrics.mViewLeft));
+		int aRight = static_cast<int>(ceilf(aMetrics.mViewLeft + aMetrics.mViewWidth));
+		int aHeight = static_cast<int>(ceilf(aMetrics.mViewHeight));
+		return Rect(aLeft, 0, aRight - aLeft, aHeight);
+	}
+	return Rect(0, 0, theDestImage->GetWidth(), theDestImage->GetHeight());
+}
 
 const int MAX_TEMP_SPANS = 8192;
 
@@ -94,7 +108,7 @@ Graphics::Graphics(Image* theDestImage)
 		mIs3D = GLImage::Check3D(theDestImage);
 	}
 
-	mClipRect = Rect(0, 0, mDestImage->GetWidth(), mDestImage->GetHeight());
+	mClipRect = GetDefaultClipRect(mDestImage, mIs3D);
 }
 
 Graphics::~Graphics()
@@ -952,13 +966,13 @@ void Graphics::DrawTrianglesTex(Image *theTexture, const TriVertex theVertices[]
 
 void Graphics::ClearClipRect()
 {
-	mClipRect = Rect(0, 0, mDestImage->GetWidth(), mDestImage->GetHeight());
+	mClipRect = GetDefaultClipRect(mDestImage, mIs3D);
 }
 
 void Graphics::SetClipRect(int theX, int theY, int theWidth, int theHeight)
 {
 	mClipRect =
-		Rect(0, 0, mDestImage->GetWidth(), mDestImage->GetHeight()).Intersection(
+		GetDefaultClipRect(mDestImage, mIs3D).Intersection(
 			Rect(theX + mTransX, theY + mTransY, theWidth, theHeight));
 }
 
