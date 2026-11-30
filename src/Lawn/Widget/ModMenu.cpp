@@ -238,7 +238,7 @@ void ModMenu::SyncLayoutAndZOrder()
 	RebuildLayout();
 
 	// Keep ModMenu at the top of the non-modal widget stack so touches hit it before Board/GameSelector.
-	if (mParent == mApp->mWidgetManager)
+	if (mParent == mApp->mWidgetManager.get())
 	{
 		mApp->mWidgetManager->BringToFront(this);
 	}
