@@ -19,6 +19,7 @@
  * along with PvZ-Portable. If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include <algorithm>
 #include <format>
 #include <iterator>
 #include "Board.h"
@@ -29,6 +30,7 @@
 #include "CursorObject.h"
 #include "../Resources.h"
 #include "MessageWidget.h"
+#include "graphics/DisplayLayout.h"
 #include "graphics/Font.h"
 #include "../PvzpLib/FilterEffect.h"
 #include "misc/SexyMatrix.h"
@@ -37,6 +39,12 @@
 
 constexpr const int SLOT_MACHINE_TIME = 400;
 constexpr const int CONVEYOR_SPEED = 4;
+constexpr const int CONVEYOR_BACKDROP_X = 83;
+constexpr const int CONVEYOR_CLIP_X = 90;
+constexpr const int CONVEYOR_CLIP_WIDTH = 501;
+constexpr const int CONVEYOR_CLIP_RIGHT = CONVEYOR_CLIP_X + CONVEYOR_CLIP_WIDTH;
+constexpr const int CONVEYOR_TOUCH_PAD_Y = 8;
+constexpr const int CONVEYOR_SNAP_DISTANCE_X = 8;
 
 SeedPacket::SeedPacket()
 {
@@ -916,6 +924,38 @@ bool SeedPacket::MouseHitTest(int theX, int theY, HitResult* theHitResult)
 		return false;
 	}
 
+	if (mBoard != nullptr && mBoard->HasConveyorBeltSeedBank())
+	{
+		const int aLeft = std::max(mX + mOffsetX, CONVEYOR_CLIP_X);
+		const int aRight = std::min(mX + mOffsetX + mWidth, CONVEYOR_CLIP_RIGHT);
+		if (aRight <= aLeft)
+		{
+			theHitResult->mObject = nullptr;
+			theHitResult->mObjectType = GameObjectType::OBJECT_TYPE_NONE;
+			return false;
+		}
+
+		int aTop = mY;
+		int aBottom = mY + mHeight;
+		if (PVZP_TARGET_IOS || (mApp != nullptr && mApp->mIsTouchInput))
+		{
+			const int aMinTop = (mBoard->mSeedBank != nullptr) ? -mBoard->mSeedBank->mY : 0;
+			aTop = std::max(aMinTop, mY - CONVEYOR_TOUCH_PAD_Y);
+			aBottom = mY + mHeight + CONVEYOR_TOUCH_PAD_Y;
+		}
+
+		if (theX >= aLeft && theX < aRight && theY >= aTop && theY < aBottom)
+		{
+			theHitResult->mObject = this;
+			theHitResult->mObjectType = GameObjectType::OBJECT_TYPE_SEEDPACKET;
+			return true;
+		}
+
+		theHitResult->mObject = nullptr;
+		theHitResult->mObjectType = GameObjectType::OBJECT_TYPE_NONE;
+		return false;
+	}
+
 	if (theX >= mX + mOffsetX && theX < mX + mOffsetX + mWidth && theY >= mY && theY < mY + mHeight)
 	{
 		theHitResult->mObject = this;
@@ -957,9 +997,9 @@ void SeedBank::Draw(Graphics* g)
 	}
 	else if (mBoard->HasConveyorBeltSeedBank())
 	{
-		g->DrawImage(IMAGE_CONVEYORBELT_BACKDROP, 83, 0);
-		g->DrawImageCel(IMAGE_CONVEYORBELT, 90, 63, mConveyorBeltCounter / 4 % 6);
-		g->SetClipRect(90, 0, 501, BOARD_HEIGHT);
+		g->DrawImage(IMAGE_CONVEYORBELT_BACKDROP, CONVEYOR_BACKDROP_X, 0);
+		g->DrawImageCel(IMAGE_CONVEYORBELT, CONVEYOR_CLIP_X, 63, mConveyorBeltCounter / 4 % 6);
+		g->SetClipRect(CONVEYOR_CLIP_X, 0, CONVEYOR_CLIP_WIDTH, BOARD_HEIGHT);
 	}
 	else
 	{
@@ -1006,6 +1046,87 @@ void SeedBank::Draw(Graphics* g)
 
 bool SeedBank::MouseHitTest(int x, int y, HitResult* theHitResult)
 {
+	if (mBoard != nullptr && mBoard->HasConveyorBeltSeedBank())
+	{
+		const int aLocalX = x - mX;
+		const int aLocalY = y - mY;
+		const bool aTouchConveyor = PVZP_TARGET_IOS || (mApp != nullptr && mApp->mIsTouchInput);
+		const int aMinX = CONVEYOR_CLIP_X - (aTouchConveyor ? CONVEYOR_SNAP_DISTANCE_X : 0);
+		const int aMaxX = std::min(mWidth, CONVEYOR_CLIP_RIGHT + (aTouchConveyor ? CONVEYOR_SNAP_DISTANCE_X : 0));
+
+		if (mNumPackets > 0 && aLocalX >= aMinX && aLocalX <= aMaxX)
+		{
+			for (int i = 0; i < mNumPackets; i++)
+			{
+				if (mSeedPackets[i].MouseHitTest(aLocalX, aLocalY, theHitResult))
+				{
+					return true;
+				}
+			}
+
+			// Touch gap-snapping: if finger lands in a narrow seam (<= 8px) between moving conveyor cards,
+			// snap to the nearest visible valid card so rapid taps/drags don't miss.
+			if (aTouchConveyor)
+			{
+				SeedPacket* aBestPacket = nullptr;
+				int aBestDistX = CONVEYOR_SNAP_DISTANCE_X + 1;
+				bool aBestCanPickUp = false;
+				const int aMinTop = -mY;
+
+				for (int i = 0; i < mNumPackets; i++)
+				{
+					SeedPacket* aPacket = &mSeedPackets[i];
+					if (aPacket->mSlotMachineCountDown > 0 || aPacket->mPacketType == SeedType::SEED_NONE)
+						continue;
+
+					const int aLeft = std::max(aPacket->mX + aPacket->mOffsetX, CONVEYOR_CLIP_X);
+					const int aRight = std::min(aPacket->mX + aPacket->mOffsetX + aPacket->mWidth, CONVEYOR_CLIP_RIGHT);
+					if (aRight <= aLeft)
+						continue;
+
+					const int aTop = std::max(aMinTop, aPacket->mY - CONVEYOR_TOUCH_PAD_Y);
+					const int aBottom = aPacket->mY + aPacket->mHeight + CONVEYOR_TOUCH_PAD_Y;
+					if (aLocalY < aTop || aLocalY >= aBottom)
+						continue;
+
+					int aDistX = 0;
+					if (aLocalX < aLeft)
+					{
+						aDistX = aLeft - aLocalX;
+					}
+					else if (aLocalX >= aRight)
+					{
+						aDistX = aLocalX - (aRight - 1);
+					}
+
+					if (aDistX <= CONVEYOR_SNAP_DISTANCE_X)
+					{
+						const bool aCanPickUp = aPacket->CanPickUp();
+						if (aBestPacket == nullptr ||
+							aDistX < aBestDistX ||
+							(aDistX == aBestDistX && aCanPickUp && !aBestCanPickUp))
+						{
+							aBestPacket = aPacket;
+							aBestDistX = aDistX;
+							aBestCanPickUp = aCanPickUp;
+						}
+					}
+				}
+
+				if (aBestPacket != nullptr)
+				{
+					theHitResult->mObject = aBestPacket;
+					theHitResult->mObjectType = GameObjectType::OBJECT_TYPE_SEEDPACKET;
+					return true;
+				}
+			}
+		}
+
+		theHitResult->mObject = nullptr;
+		theHitResult->mObjectType = GameObjectType::OBJECT_TYPE_NONE;
+		return false;
+	}
+
 	if (x - mX <= mWidth - 5 && mNumPackets > 0)
 	{
 		for (SeedPacket& aSeedPacket : mSeedPackets)
@@ -1044,7 +1165,7 @@ void SeedBank::AddSeed(SeedType theSeedType, bool thePlaceOnLeft)
 	aSeedPacket->mRefreshTime = 0;
 	aSeedPacket->mRefreshing = false;
 	aSeedPacket->mActive = true;
-	aSeedPacket->mOffsetX = 515 - (SEED_PACKET_WIDTH + 1) * aNumSeeds;
+	aSeedPacket->mOffsetX = 515 - SEED_PACKET_WIDTH * aNumSeeds;
 	if (thePlaceOnLeft)
 	{
 		aSeedPacket->mOffsetX = 0;
@@ -1081,7 +1202,7 @@ void SeedBank::RemoveSeed(int theIndex)
 		{
 			SeedPacket* aNextPacket = &mSeedPackets[i + 1];
 			aSeedPacket->mPacketType = aNextPacket->mPacketType;
-			aSeedPacket->mOffsetX = aNextPacket->mOffsetX + SEED_PACKET_WIDTH + 1;
+			aSeedPacket->mOffsetX = aNextPacket->mOffsetX + SEED_PACKET_WIDTH;
 		}
 
 		aSeedPacket->mRefreshCounter = 0;
@@ -1177,7 +1298,22 @@ void SeedBank::UpdateConveyorBelt()
 void SeedBank::UpdateWidth()
 {
 	mNumPackets = mBoard->GetNumSeedsInBank();
-	mWidth = IMAGE_SEEDBANK->GetWidth() + mBoard->GetSeedBankExtraWidth();
+	if (mBoard != nullptr && mBoard->HasConveyorBeltSeedBank())
+	{
+		const int aBackdropWidth = (IMAGE_CONVEYORBELT_BACKDROP != nullptr)
+			? (CONVEYOR_BACKDROP_X + IMAGE_CONVEYORBELT_BACKDROP->GetWidth())
+			: CONVEYOR_CLIP_RIGHT;
+		const int aBackdropHeight = (IMAGE_CONVEYORBELT_BACKDROP != nullptr)
+			? IMAGE_CONVEYORBELT_BACKDROP->GetHeight()
+			: IMAGE_SEEDBANK->GetHeight();
+		mWidth = std::max(aBackdropWidth, CONVEYOR_CLIP_RIGHT);
+		mHeight = std::max(IMAGE_SEEDBANK->GetHeight(), aBackdropHeight);
+	}
+	else
+	{
+		mWidth = IMAGE_SEEDBANK->GetWidth() + mBoard->GetSeedBankExtraWidth();
+		mHeight = IMAGE_SEEDBANK->GetHeight();
+	}
 	for (int i = 0; i < mNumPackets; i++)
 	{
 		mSeedPackets[i].mX = mBoard->GetSeedPacketPositionX(i);

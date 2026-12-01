@@ -3176,7 +3176,12 @@ void Board::MouseDrag(int x, int y)
 	{
 		int aDx = x - mTouchDownX;
 		int aDy = y - mTouchDownY;
-		if (aDx * aDx + aDy * aDy < TOUCH_DRAG_THRESHOLD * TOUCH_DRAG_THRESHOLD)
+		const bool aConveyorDownwardPull = (mTouchDragMode == TouchDragMode::PLANT &&
+			HasConveyorBeltSeedBank() &&
+			mSeedBank != nullptr &&
+			aDy >= 8 &&
+			y >= mSeedBank->mY + mSeedBank->mHeight);
+		if (!aConveyorDownwardPull && aDx * aDx + aDy * aDy < TOUCH_DRAG_THRESHOLD * TOUCH_DRAG_THRESHOLD)
 		{
 			return;
 		}
@@ -4707,6 +4712,27 @@ void Board::MouseDown(int x, int y, int theClickCount)
 	}
 	else if (IsPlantInCursor())
 	{
+		if (HasConveyorBeltSeedBank() && aEnableTouchGestures && !mPaused && mSeedBank != nullptr)
+		{
+			HitResult aConveyorHit;
+			if (mSeedBank->MouseHitTest(x, y, &aConveyorHit) &&
+				aConveyorHit.mObjectType == GameObjectType::OBJECT_TYPE_SEEDPACKET &&
+				aConveyorHit.mObject != nullptr)
+			{
+				SeedPacket* aNextPacket = static_cast<SeedPacket*>(aConveyorHit.mObject);
+				if (aNextPacket->CanPickUp() && aNextPacket->mIndex != mCursorObject->mSeedBankIndex)
+				{
+					RefreshSeedPacketFromCursor();
+					aNextPacket->MouseDown(x, y, theClickCount);
+					if (IsPlantInCursor())
+					{
+						mTouchDragMode = TouchDragMode::PLANT;
+					}
+					UpdateCursor();
+					return;
+				}
+			}
+		}
 		MouseDownWithPlant(x, y, theClickCount);
 	}
 	else
