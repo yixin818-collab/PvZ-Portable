@@ -36,6 +36,7 @@ namespace ModMenuConfig
 	extern bool gFreeOverlapPlanting;
 	extern bool gFastAttack;
 	extern bool gFreezeZombies;
+	extern bool gPauseNaturalSpawning;
 	extern bool gShowZombieHealthBars;
 	extern bool gShowDamageNumbers;
 	extern bool gUnlockAllModes;

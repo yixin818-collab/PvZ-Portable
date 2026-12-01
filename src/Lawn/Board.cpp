@@ -1345,6 +1345,7 @@ void Board::InitLevel()
 	mMainCounter = 0;
 	mBoardUpdateCounter = 0;
 	ClearDamageFloatTexts();
+	ClearSandboxCommands();
 	mEnableGraveStones = false;
 	mSodPosition = 0;
 	mPrevBoardResult = mApp->mBoardResult;
@@ -2671,6 +2672,185 @@ void Board::RemoveAllZombies()
 		if (!aZombie->IsDeadOrDying())
 		{
 			aZombie->DieNoLoot();
+		}
+	}
+}
+
+void Board::ClearSandboxCommands()
+{
+	std::lock_guard<std::mutex> aLock(mSandboxMutex);
+	mSandboxQueueCount = 0;
+	for (int i = 0; i < MAX_GRID_SIZE_Y; ++i)
+	{
+		mSandboxRowStagger[i] = 0;
+		mSandboxLastSpawnTick[i] = 0;
+	}
+}
+
+void Board::EnqueueSandboxCommand(SandboxAction theAction, ZombieType theZombieType, int theRow)
+{
+	std::lock_guard<std::mutex> aLock(mSandboxMutex);
+	if (mSandboxQueueCount >= MAX_SANDBOX_COMMANDS)
+	{
+		// Drop oldest entry to keep queue bounded with zero heap allocation
+		for (int i = 1; i < MAX_SANDBOX_COMMANDS; ++i)
+		{
+			mSandboxQueue[i - 1] = mSandboxQueue[i];
+		}
+		mSandboxQueueCount = MAX_SANDBOX_COMMANDS - 1;
+	}
+
+	SandboxCommand& aCmd = mSandboxQueue[mSandboxQueueCount++];
+	aCmd.mAction = theAction;
+	aCmd.mZombieType = theZombieType;
+	aCmd.mRow = theRow;
+}
+
+bool Board::IsSandboxRowCompatible(int theRow, ZombieType theZombieType)
+{
+	const int aMaxRows = StageHas6Rows() ? 6 : 5;
+	if (theRow < 0 || theRow >= aMaxRows)
+		return false;
+
+	if (!RowCanHaveZombies(theRow))
+		return false;
+
+	if (mPlantRow[theRow] == PlantRowType::PLANTROW_POOL &&
+		!Zombie::ZombieTypeCanGoInPool(theZombieType) &&
+		theZombieType != ZombieType::ZOMBIE_BALLOON)
+	{
+		return false;
+	}
+
+	if (mPlantRow[theRow] == PlantRowType::PLANTROW_HIGH_GROUND &&
+		!Zombie::ZombieTypeCanGoOnHighGround(theZombieType))
+	{
+		return false;
+	}
+
+	return true;
+}
+
+int Board::ResolveSandboxRow(int theRequestedRow, ZombieType theZombieType)
+{
+	const int aMaxRows = StageHas6Rows() ? 6 : 5;
+	if (theRequestedRow < 0)
+	{
+		int aValidRows[MAX_GRID_SIZE_Y];
+		int aValidCount = 0;
+		for (int aRow = 0; aRow < aMaxRows; ++aRow)
+		{
+			if (IsSandboxRowCompatible(aRow, theZombieType))
+			{
+				aValidRows[aValidCount++] = aRow;
+			}
+		}
+		if (aValidCount <= 0)
+			return -1;
+		return aValidRows[Rand(aValidCount)];
+	}
+
+	const int aClampedRow = std::clamp(theRequestedRow, 0, aMaxRows - 1);
+	if (IsSandboxRowCompatible(aClampedRow, theZombieType))
+		return aClampedRow;
+
+	// If requested row is incompatible (e.g., pool row for land-only zombie or dirt row),
+	// pick the nearest compatible row so spawning never crashes.
+	for (int aOffset = 1; aOffset < aMaxRows; ++aOffset)
+	{
+		if (IsSandboxRowCompatible(aClampedRow - aOffset, theZombieType))
+			return aClampedRow - aOffset;
+		if (IsSandboxRowCompatible(aClampedRow + aOffset, theZombieType))
+			return aClampedRow + aOffset;
+	}
+	return -1;
+}
+
+void Board::ProcessSandboxCommands()
+{
+	SandboxCommand aPending[MAX_SANDBOX_COMMANDS];
+	int aCount = 0;
+	{
+		std::lock_guard<std::mutex> aLock(mSandboxMutex);
+		aCount = mSandboxQueueCount;
+		for (int i = 0; i < aCount; ++i)
+		{
+			aPending[i] = mSandboxQueue[i];
+		}
+		mSandboxQueueCount = 0;
+	}
+
+	if (aCount <= 0 || mApp == nullptr || mApp->mGameScene != GameScenes::SCENE_PLAYING)
+		return;
+
+	auto aSpawnWithStagger = [this](ZombieType theType, int theRow)
+	{
+		if (theRow < 0 || theRow >= MAX_GRID_SIZE_Y)
+			return;
+
+		if (mBoardUpdateCounter >= mSandboxLastSpawnTick[theRow] &&
+			(mBoardUpdateCounter - mSandboxLastSpawnTick[theRow]) <= 150)
+		{
+			mSandboxRowStagger[theRow] = (mSandboxRowStagger[theRow] + 1) % 6;
+		}
+		else
+		{
+			mSandboxRowStagger[theRow] = 0;
+		}
+		mSandboxLastSpawnTick[theRow] = mBoardUpdateCounter;
+
+		Zombie* aZombie = AddZombieInRow(theType, theRow, 0);
+		if (aZombie != nullptr)
+		{
+			const float aStaggerX = static_cast<float>(mSandboxRowStagger[theRow]) * 24.0f;
+			aZombie->mPosX += aStaggerX;
+			aZombie->mX = static_cast<int>(aZombie->mPosX);
+		}
+	};
+
+	const int aMaxRows = StageHas6Rows() ? 6 : 5;
+	for (int i = 0; i < aCount; ++i)
+	{
+		const SandboxCommand& aCmd = aPending[i];
+		switch (aCmd.mAction)
+		{
+		case SandboxAction::SPAWN_ONE:
+		{
+			const int aTargetRow = ResolveSandboxRow(aCmd.mRow, aCmd.mZombieType);
+			if (aTargetRow >= 0)
+			{
+				aSpawnWithStagger(aCmd.mZombieType, aTargetRow);
+			}
+			break;
+		}
+		case SandboxAction::SPAWN_ALL_ROWS:
+		{
+			for (int aRow = 0; aRow < aMaxRows; ++aRow)
+			{
+				if (IsSandboxRowCompatible(aRow, aCmd.mZombieType))
+				{
+					aSpawnWithStagger(aCmd.mZombieType, aRow);
+				}
+			}
+			break;
+		}
+		case SandboxAction::CLEAR_ZOMBIES:
+		{
+			for (Zombie* aZombie : mZombies)
+			{
+				if (aZombie == nullptr || aZombie->mDead)
+					continue;
+				if (aZombie->mFromWave == Zombie::ZOMBIE_WAVE_CUTSCENE || aZombie->mFromWave == Zombie::ZOMBIE_WAVE_UI)
+					continue;
+				aZombie->DieNoLoot();
+			}
+			for (int aRow = 0; aRow < MAX_GRID_SIZE_Y; ++aRow)
+			{
+				mSandboxRowStagger[aRow] = 0;
+				mSandboxLastSpawnTick[aRow] = 0;
+			}
+			break;
+		}
 		}
 	}
 }
@@ -5646,6 +5826,9 @@ void Board::UpdateZombieSpawning()
 	if (mApp->mGameMode == GameMode::GAMEMODE_UPSELL || mApp->mGameMode == GameMode::GAMEMODE_INTRO)
 		return;
 
+	if (ModMenuConfig::gPauseNaturalSpawning)
+		return;
+
 	if (mFinalWaveSoundCounter > 0)
 	{
 		mFinalWaveSoundCounter--;
@@ -6120,6 +6303,7 @@ void Board::Update()
 	}
 
 	UpdateSafeAreaLayout();
+	ProcessSandboxCommands();
 
 	if (mPaused)
 	{

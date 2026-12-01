@@ -541,18 +541,25 @@ NSAttributedString* MakeStoneButtonTitle(NSString* theTitle, BOOL isHighlighted,
 @property (nonatomic, strong) UISwitch* freePlantSwitch;
 @property (nonatomic, strong) UISwitch* fastAttackSwitch;
 @property (nonatomic, strong) UISwitch* freezeZombiesSwitch;
+@property (nonatomic, strong) UISwitch* pauseNaturalSpawningSwitch;
 @property (nonatomic, strong) UISwitch* hapticsSwitch;
 @property (nonatomic, strong) UISwitch* sharpenSwitch;
 @property (nonatomic, strong) UISwitch* zombieHealthBarsSwitch;
 @property (nonatomic, strong) UISwitch* damageNumbersSwitch;
 @property (nonatomic, strong) UISwitch* unlockAllSwitch;
 @property (nonatomic, strong) UISegmentedControl* speedSegment;
+@property (nonatomic, strong) UISegmentedControl* sandboxRowSegment;
+@property (nonatomic, strong) NSArray<UIButton*>* sandboxZombieButtons;
+@property (nonatomic, assign) NSInteger selectedSandboxZombieIndex;
 
 @property (nonatomic, strong) UIButton* addSunButton;
 @property (nonatomic, strong) UIButton* killAllButton;
 @property (nonatomic, strong) UIButton* restoreMowersButton;
 @property (nonatomic, strong) UIButton* instantWinButton;
 @property (nonatomic, strong) UIButton* unlockAllSaveButton;
+@property (nonatomic, strong) UIButton* sandboxSpawnOneButton;
+@property (nonatomic, strong) UIButton* sandboxSpawnAllRowsButton;
+@property (nonatomic, strong) UIButton* sandboxClearZombiesButton;
 
 @property (nonatomic, assign) BOOL hasCachedPillLayout;
 @property (nonatomic, assign) CGRect cachedPillFrame;
@@ -1137,6 +1144,136 @@ namespace
 	return aRow;
 }
 
+- (void)updateSandboxZombieSelectionStyles
+{
+	UIColor* aSelectedTint = [UIColor colorWithRed:0.20 green:0.82 blue:0.46 alpha:1.0];
+	for (UIButton* aBtn in self.sandboxZombieButtons)
+	{
+		BOOL isSelected = (aBtn.tag == self.selectedSandboxZombieIndex);
+		if (isSelected)
+		{
+			aBtn.backgroundColor = [aSelectedTint colorWithAlphaComponent:0.42];
+			aBtn.layer.borderColor = [aSelectedTint colorWithAlphaComponent:0.88].CGColor;
+			aBtn.layer.borderWidth = 1.0f;
+			[aBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+			aBtn.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightBold];
+		}
+		else
+		{
+			aBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.09];
+			aBtn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+			aBtn.layer.borderWidth = 0.65f;
+			[aBtn setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.80] forState:UIControlStateNormal];
+			aBtn.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+		}
+	}
+}
+
+- (UIView*)makeSandboxZombiePickerRow
+{
+	UIView* aRow = [[UIView alloc] init];
+	aRow.translatesAutoresizingMaskIntoConstraints = NO;
+	[aRow.heightAnchor constraintEqualToConstant:48.0f].active = YES;
+
+	UIScrollView* aScroll = [[UIScrollView alloc] init];
+	aScroll.translatesAutoresizingMaskIntoConstraints = NO;
+	aScroll.showsHorizontalScrollIndicator = NO;
+	aScroll.showsVerticalScrollIndicator = NO;
+	aScroll.alwaysBounceHorizontal = YES;
+	[aRow addSubview:aScroll];
+
+	UIStackView* aChipStack = [[UIStackView alloc] init];
+	aChipStack.translatesAutoresizingMaskIntoConstraints = NO;
+	aChipStack.axis = UILayoutConstraintAxisHorizontal;
+	aChipStack.spacing = 6.0f;
+	aChipStack.alignment = UIStackViewAlignmentCenter;
+	[aScroll addSubview:aChipStack];
+
+	NSArray<NSString*>* aNames = @[@"普通", @"路障", @"铁桶", @"铁门", @"橄榄球", @"冰车", @"巨人", @"红眼巨人"];
+	NSMutableArray<UIButton*>* aButtons = [NSMutableArray arrayWithCapacity:aNames.count];
+	UIFont* aMeasureFont = [UIFont systemFontOfSize:12.5 weight:UIFontWeightBold];
+
+	for (NSUInteger i = 0; i < aNames.count; ++i)
+	{
+		NSString* aTitle = aNames[i];
+		UIButton* aBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+		aBtn.translatesAutoresizingMaskIntoConstraints = NO;
+		aBtn.tag = static_cast<NSInteger>(i);
+		[aBtn setTitle:aTitle forState:UIControlStateNormal];
+		aBtn.layer.cornerRadius = 14.0f;
+		aBtn.layer.cornerCurve = kCACornerCurveContinuous;
+		[aBtn addTarget:self action:@selector(onSandboxZombieChipTapped:) forControlEvents:UIControlEventTouchUpInside];
+
+		CGFloat aTextW = std::ceil([aTitle sizeWithAttributes:@{ NSFontAttributeName: aMeasureFont }].width);
+		[aBtn.widthAnchor constraintEqualToConstant:MAX(46.0f, aTextW + 20.0f)].active = YES;
+		[aBtn.heightAnchor constraintEqualToConstant:28.0f].active = YES;
+
+		[aChipStack addArrangedSubview:aBtn];
+		[aButtons addObject:aBtn];
+	}
+
+	self.sandboxZombieButtons = aButtons;
+	self.selectedSandboxZombieIndex = 0;
+	[self updateSandboxZombieSelectionStyles];
+
+	[NSLayoutConstraint activateConstraints:@[
+		[aScroll.topAnchor constraintEqualToAnchor:aRow.topAnchor],
+		[aScroll.bottomAnchor constraintEqualToAnchor:aRow.bottomAnchor],
+		[aScroll.leadingAnchor constraintEqualToAnchor:aRow.leadingAnchor],
+		[aScroll.trailingAnchor constraintEqualToAnchor:aRow.trailingAnchor],
+
+		[aChipStack.leadingAnchor constraintEqualToAnchor:aScroll.contentLayoutGuide.leadingAnchor constant:12.0f],
+		[aChipStack.trailingAnchor constraintEqualToAnchor:aScroll.contentLayoutGuide.trailingAnchor constant:-12.0f],
+		[aChipStack.topAnchor constraintEqualToAnchor:aScroll.contentLayoutGuide.topAnchor],
+		[aChipStack.bottomAnchor constraintEqualToAnchor:aScroll.contentLayoutGuide.bottomAnchor],
+		[aChipStack.heightAnchor constraintEqualToAnchor:aScroll.frameLayoutGuide.heightAnchor],
+	]];
+
+	return aRow;
+}
+
+- (UIView*)makeSandboxRowPickerRow
+{
+	UIView* aRow = [[UIView alloc] init];
+	aRow.translatesAutoresizingMaskIntoConstraints = NO;
+	[aRow.heightAnchor constraintEqualToConstant:46.0f].active = YES;
+
+	UILabel* aLabel = [[UILabel alloc] init];
+	aLabel.translatesAutoresizingMaskIntoConstraints = NO;
+	aLabel.text = @"刷怪行";
+	aLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.94];
+	aLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
+	[aRow addSubview:aLabel];
+
+	self.sandboxRowSegment = [[UISegmentedControl alloc] initWithItems:@[@"随机", @"1", @"2", @"3", @"4", @"5", @"6"]];
+	self.sandboxRowSegment.translatesAutoresizingMaskIntoConstraints = NO;
+	self.sandboxRowSegment.selectedSegmentIndex = 0;
+	self.sandboxRowSegment.apportionsSegmentWidthsByContent = YES;
+	self.sandboxRowSegment.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+	self.sandboxRowSegment.selectedSegmentTintColor = [UIColor colorWithRed:0.20 green:0.76 blue:0.46 alpha:0.85];
+	[self.sandboxRowSegment setTitleTextAttributes:@{
+		NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.78],
+		NSFontAttributeName: [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium]
+	} forState:UIControlStateNormal];
+	[self.sandboxRowSegment setTitleTextAttributes:@{
+		NSForegroundColorAttributeName: [UIColor whiteColor],
+		NSFontAttributeName: [UIFont systemFontOfSize:12.5 weight:UIFontWeightBold]
+	} forState:UIControlStateSelected];
+	[aRow addSubview:self.sandboxRowSegment];
+
+	[NSLayoutConstraint activateConstraints:@[
+		[aLabel.leadingAnchor constraintEqualToAnchor:aRow.leadingAnchor constant:14.0f],
+		[aLabel.centerYAnchor constraintEqualToAnchor:aRow.centerYAnchor],
+		[self.sandboxRowSegment.leadingAnchor constraintGreaterThanOrEqualToAnchor:aLabel.trailingAnchor constant:10.0f],
+		[self.sandboxRowSegment.trailingAnchor constraintEqualToAnchor:aRow.trailingAnchor constant:-12.0f],
+		[self.sandboxRowSegment.centerYAnchor constraintEqualToAnchor:aRow.centerYAnchor],
+		[self.sandboxRowSegment.widthAnchor constraintEqualToConstant:244.0f],
+		[self.sandboxRowSegment.heightAnchor constraintEqualToConstant:28.0f],
+	]];
+
+	return aRow;
+}
+
 - (void)populateSections
 {
 	// 1. 资源
@@ -1179,7 +1316,34 @@ namespace
 																		[self makeActionRowWithButtons:@[self.killAllButton, self.restoreMowersButton, self.instantWinButton]]
 																	]]];
 
-	// 4. 系统与显示
+	// 4. 测试沙盒
+	UIView* aSandboxZombieRow = [self makeSandboxZombiePickerRow];
+	UIView* aSandboxRowPicker = [self makeSandboxRowPickerRow];
+	self.sandboxSpawnOneButton = [self makeCapsuleButtonWithTitle:@"刷 1 只"
+															 tint:[UIColor colorWithRed:0.22 green:0.84 blue:0.48 alpha:1.0]
+														   action:@selector(onSandboxSpawnOneTapped)];
+	self.sandboxSpawnAllRowsButton = [self makeCapsuleButtonWithTitle:@"全行各刷 1 只"
+																 tint:[UIColor colorWithRed:0.24 green:0.76 blue:0.98 alpha:1.0]
+															   action:@selector(onSandboxSpawnAllRowsTapped)];
+	self.sandboxClearZombiesButton = [self makeCapsuleButtonWithTitle:@"清空僵尸"
+																 tint:[UIColor colorWithRed:0.96 green:0.34 blue:0.34 alpha:1.0]
+															   action:@selector(onSandboxClearZombiesTapped)];
+	UIView* aPauseSpawningRow = [self makeSwitchRowWithTitle:@"暂停自然出怪"
+													  action:@selector(onPauseNaturalSpawningChanged:)
+												   outSwitch:&_pauseNaturalSpawningSwitch];
+	[self.contentStack addArrangedSubview:[self makeSectionCardWithTitle:@"测试沙盒"
+																	rows:@[
+																		aSandboxZombieRow,
+																		aSandboxRowPicker,
+																		[self makeActionRowWithButtons:@[
+																			self.sandboxSpawnOneButton,
+																			self.sandboxSpawnAllRowsButton,
+																			self.sandboxClearZombiesButton
+																		]],
+																		aPauseSpawningRow
+																	]]];
+
+	// 5. 系统与显示
 	UIView* aHapticsRow = [self makeSwitchRowWithTitle:@"触感震动" action:@selector(onHapticsChanged:) outSwitch:&_hapticsSwitch];
 	UIView* aSharpenRow = [self makeSwitchRowWithTitle:@"画面锐化" action:@selector(onSharpenChanged:) outSwitch:&_sharpenSwitch];
 	UIView* aZombieHealthBarsRow = [self makeSwitchRowWithTitle:@"僵尸血条" action:@selector(onZombieHealthBarsChanged:) outSwitch:&_zombieHealthBarsSwitch];
@@ -1316,6 +1480,7 @@ namespace
 	if (self.freePlantSwitch.isOn != state.mFreeOverlapPlanting) [self.freePlantSwitch setOn:state.mFreeOverlapPlanting animated:NO];
 	if (self.fastAttackSwitch.isOn != state.mFastAttack) [self.fastAttackSwitch setOn:state.mFastAttack animated:NO];
 	if (self.freezeZombiesSwitch.isOn != state.mFreezeZombies) [self.freezeZombiesSwitch setOn:state.mFreezeZombies animated:NO];
+	if (self.pauseNaturalSpawningSwitch.isOn != state.mPauseNaturalSpawning) [self.pauseNaturalSpawningSwitch setOn:state.mPauseNaturalSpawning animated:NO];
 	if (self.hapticsSwitch.isOn != state.mHaptics) [self.hapticsSwitch setOn:state.mHaptics animated:NO];
 	if (self.sharpenSwitch.isOn != state.mSharpen) [self.sharpenSwitch setOn:state.mSharpen animated:NO];
 	if (self.zombieHealthBarsSwitch.isOn != state.mShowZombieHealthBars) [self.zombieHealthBarsSwitch setOn:state.mShowZombieHealthBars animated:NO];
@@ -1335,11 +1500,17 @@ namespace
 		self.killAllButton.enabled = state.mCanUseBattleActions;
 		self.restoreMowersButton.enabled = state.mCanUseBattleActions;
 		self.instantWinButton.enabled = state.mCanUseBattleActions;
+		self.sandboxSpawnOneButton.enabled = state.mCanUseBattleActions;
+		self.sandboxSpawnAllRowsButton.enabled = state.mCanUseBattleActions;
+		self.sandboxClearZombiesButton.enabled = state.mCanUseBattleActions;
 		CGFloat aAlpha = state.mCanUseBattleActions ? 1.0f : 0.45f;
 		self.addSunButton.alpha = aAlpha;
 		self.killAllButton.alpha = aAlpha;
 		self.restoreMowersButton.alpha = aAlpha;
 		self.instantWinButton.alpha = aAlpha;
+		self.sandboxSpawnOneButton.alpha = aAlpha;
+		self.sandboxSpawnAllRowsButton.alpha = aAlpha;
+		self.sandboxClearZombiesButton.alpha = aAlpha;
 	}
 }
 
@@ -1551,6 +1722,38 @@ namespace
 			aStrongSelf.unlockAllSaveButton.layer.borderColor = [aBaseTint colorWithAlphaComponent:0.55].CGColor;
 		});
 	}
+}
+
+- (void)onSandboxZombieChipTapped:(UIButton*)sender
+{
+	self.selectedSandboxZombieIndex = sender.tag;
+	[self updateSandboxZombieSelectionStyles];
+}
+
+- (void)onSandboxSpawnOneTapped
+{
+	NSInteger aSeg = self.sandboxRowSegment ? self.sandboxRowSegment.selectedSegmentIndex : 0;
+	int aRow = (aSeg <= 0) ? -1 : static_cast<int>(aSeg - 1);
+	[self dispatchAction:IOSModMenu::ActionId::SANDBOX_SPAWN_ONE
+				  intVal:static_cast<int>(self.selectedSandboxZombieIndex)
+				floatVal:static_cast<float>(aRow)];
+}
+
+- (void)onSandboxSpawnAllRowsTapped
+{
+	[self dispatchAction:IOSModMenu::ActionId::SANDBOX_SPAWN_ALL_ROWS
+				  intVal:static_cast<int>(self.selectedSandboxZombieIndex)
+				floatVal:-1.0f];
+}
+
+- (void)onSandboxClearZombiesTapped
+{
+	[self dispatchAction:IOSModMenu::ActionId::SANDBOX_CLEAR_ZOMBIES intVal:1 floatVal:0.0f];
+}
+
+- (void)onPauseNaturalSpawningChanged:(UISwitch*)sender
+{
+	[self dispatchAction:IOSModMenu::ActionId::SET_PAUSE_NATURAL_SPAWNING intVal:(sender.isOn ? 1 : 0) floatVal:0.0f];
 }
 
 @end

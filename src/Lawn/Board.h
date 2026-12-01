@@ -24,6 +24,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 
 #include "../ConstEnums.h"
 #include "../PvzpLib/DataArray.h"
@@ -332,6 +333,27 @@ public:
 		ScopedPendingHitPos& operator=(const ScopedPendingHitPos&) = delete;
 	};
 
+	enum class SandboxAction : uint8_t
+	{
+		SPAWN_ONE = 0,
+		SPAWN_ALL_ROWS,
+		CLEAR_ZOMBIES
+	};
+
+	struct SandboxCommand
+	{
+		SandboxAction	mAction = SandboxAction::SPAWN_ONE;
+		ZombieType		mZombieType = ZombieType::ZOMBIE_NORMAL;
+		int32_t			mRow = -1; // -1 = random, 0..5 = row 1..6
+	};
+
+	static constexpr int			MAX_SANDBOX_COMMANDS = 32;
+	std::mutex						mSandboxMutex;
+	SandboxCommand					mSandboxQueue[MAX_SANDBOX_COMMANDS];
+	int32_t							mSandboxQueueCount = 0;
+	int32_t							mSandboxRowStagger[MAX_GRID_SIZE_Y] = {};
+	uint32_t						mSandboxLastSpawnTick[MAX_GRID_SIZE_Y] = {};
+
 public:
 	Board(LawnApp* theApp);
 	~Board() override;
@@ -344,6 +366,11 @@ public:
 	void							SpawnDamageFloatText(Zombie* theZombie, int theArmorDamage, int theBodyDamage, bool theForceLethalStyle = false, bool theArmorBroken = false);
 	void							UpdateDamageFloatTexts();
 	void							DrawDamageFloatTexts(Graphics* g);
+	void							ClearSandboxCommands();
+	void							EnqueueSandboxCommand(SandboxAction theAction, ZombieType theZombieType = ZombieType::ZOMBIE_NORMAL, int theRow = -1);
+	void							ProcessSandboxCommands();
+	bool							IsSandboxRowCompatible(int theRow, ZombieType theZombieType);
+	int								ResolveSandboxRow(int theRequestedRow, ZombieType theZombieType);
 	void							ClearCursor();
 	bool					AreEnemyZombiesOnScreen();
 	LawnMower*						FindLawnMowerInRow(int theRow);

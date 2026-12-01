@@ -47,7 +47,11 @@ enum class ActionId
 	SET_SHOW_ZOMBIE_HEALTH_BARS,
 	SET_SHOW_DAMAGE_NUMBERS,
 	SET_UNLOCK_ALL,
-	UNLOCK_ALL_SAVE
+	UNLOCK_ALL_SAVE,
+	SANDBOX_SPAWN_ONE,
+	SANDBOX_SPAWN_ALL_ROWS,
+	SANDBOX_CLEAR_ZOMBIES,
+	SET_PAUSE_NATURAL_SPAWNING
 };
 
 struct State
@@ -68,6 +72,7 @@ struct State
 	bool mFreeOverlapPlanting = false;
 	bool mFastAttack = false;
 	bool mFreezeZombies = false;
+	bool mPauseNaturalSpawning = false;
 	bool mHaptics = true;
 	bool mSharpen = true;
 	bool mShowZombieHealthBars = true;

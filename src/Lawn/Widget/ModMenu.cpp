@@ -56,6 +56,7 @@ namespace ModMenuConfig
 	bool gFreeOverlapPlanting = false;
 	bool gFastAttack = false;
 	bool gFreezeZombies = false;
+	bool gPauseNaturalSpawning = false;
 	bool gShowZombieHealthBars = true;
 	bool gShowDamageNumbers = true;
 	bool gUnlockAllModes = false;
@@ -176,6 +177,7 @@ bool ModMenu::HasAnyActiveCheat() const
 		ModMenuConfig::gFreeOverlapPlanting ||
 		ModMenuConfig::gFastAttack ||
 		ModMenuConfig::gFreezeZombies ||
+		ModMenuConfig::gPauseNaturalSpawning ||
 		ModMenuConfig::gUnlockAllModes ||
 		(gGameSpeedMultiplier > 1.05f);
 }
@@ -254,6 +256,7 @@ void ModMenu::SyncLayoutAndZOrder()
 	aState.mFreeOverlapPlanting = ModMenuConfig::gFreeOverlapPlanting;
 	aState.mFastAttack = ModMenuConfig::gFastAttack;
 	aState.mFreezeZombies = ModMenuConfig::gFreezeZombies;
+	aState.mPauseNaturalSpawning = ModMenuConfig::gPauseNaturalSpawning;
 	aState.mHaptics = gHapticsEnabled;
 	aState.mSharpen = Sexy::gEnableSharpening;
 	aState.mShowZombieHealthBars = ModMenuConfig::gShowZombieHealthBars;
@@ -561,6 +564,62 @@ void ModMenu::HandleNativeAction(IOSModMenu::ActionId theAction, int theIntValue
 		{
 			mApp->PlaySample(Sexy::SOUND_BUZZER);
 		}
+		break;
+
+	case IOSModMenu::ActionId::SANDBOX_SPAWN_ONE:
+	case IOSModMenu::ActionId::SANDBOX_SPAWN_ALL_ROWS:
+	{
+		if (aBoard && mApp->mGameScene == GameScenes::SCENE_PLAYING)
+		{
+			static constexpr ZombieType kSandboxPresets[] = {
+				ZombieType::ZOMBIE_NORMAL,
+				ZombieType::ZOMBIE_TRAFFIC_CONE,
+				ZombieType::ZOMBIE_PAIL,
+				ZombieType::ZOMBIE_DOOR,
+				ZombieType::ZOMBIE_FOOTBALL,
+				ZombieType::ZOMBIE_ZAMBONI,
+				ZombieType::ZOMBIE_GARGANTUAR,
+				ZombieType::ZOMBIE_REDEYE_GARGANTUAR
+			};
+			const int aPresetIdx = std::clamp(theIntValue, 0, static_cast<int>(std::size(kSandboxPresets)) - 1);
+			const ZombieType aType = kSandboxPresets[aPresetIdx];
+
+			if (theAction == IOSModMenu::ActionId::SANDBOX_SPAWN_ONE)
+			{
+				const int aRow = static_cast<int>(theFloatValue); // -1 = random, 0..5 = row 1..6
+				aBoard->EnqueueSandboxCommand(Board::SandboxAction::SPAWN_ONE, aType, aRow);
+			}
+			else
+			{
+				aBoard->EnqueueSandboxCommand(Board::SandboxAction::SPAWN_ALL_ROWS, aType, -1);
+			}
+			mApp->PlaySample(Sexy::SOUND_BUTTONCLICK);
+			IOSHaptics::PlayLight();
+		}
+		else
+		{
+			mApp->PlaySample(Sexy::SOUND_BUZZER);
+		}
+		break;
+	}
+
+	case IOSModMenu::ActionId::SANDBOX_CLEAR_ZOMBIES:
+		if (aBoard && mApp->mGameScene == GameScenes::SCENE_PLAYING)
+		{
+			aBoard->EnqueueSandboxCommand(Board::SandboxAction::CLEAR_ZOMBIES);
+			mApp->PlaySample(Sexy::SOUND_BUTTONCLICK);
+			IOSHaptics::PlayMedium();
+		}
+		else
+		{
+			mApp->PlaySample(Sexy::SOUND_BUZZER);
+		}
+		break;
+
+	case IOSModMenu::ActionId::SET_PAUSE_NATURAL_SPAWNING:
+		ModMenuConfig::gPauseNaturalSpawning = aToggleOn;
+		mApp->PlaySample(Sexy::SOUND_BUTTONCLICK);
+		IOSHaptics::PlayLight();
 		break;
 	}
 }
