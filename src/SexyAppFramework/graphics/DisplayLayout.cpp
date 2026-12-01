@@ -289,4 +289,35 @@ int ClampBoardPanX(int theBoardX)
 	return std::clamp(theBoardX, aMinX, aMaxX);
 }
 
+float GetSeedBankScale(int theNumPackets, bool theHasShovel)
+{
+	if (!gDisplayMetrics.mWidescreenActive)
+		return 1.0f;
+
+	const DisplayMetrics& m = gDisplayMetrics;
+	const float aWinH = static_cast<float>(std::max(m.mWindowHeight, 1));
+	const float aLogicalPerPt = m.mViewHeight / aWinH;
+
+	const int aExtraWidth = (theNumPackets <= 6) ? 0 :
+		(theNumPackets == 7) ? 60 :
+		(theNumPackets == 8) ? 76 :
+		(theNumPackets == 9) ? 112 : 153;
+	const float aBaseLeftWidth = 446.0f + static_cast<float>(aExtraWidth) + (theHasShovel ? 70.0f : 0.0f);
+
+	// Right-side reserved budget in 600p logical coordinates:
+	// Menu button (113 + 6 margin) + YXmod (82pt + 8pt gap = 90pt) + FreeCamera button (58pt + 6pt gap = 64pt) + 12px buffer
+	constexpr float kLeftMargin = 10.0f;
+	constexpr float kMenuButtonLogical = 119.0f;
+	constexpr float kYXModReservePt = 90.0f;
+	constexpr float kFreeCamReservePt = 64.0f;
+	constexpr float kSafetyBufferLogical = 12.0f;
+
+	const float aRightReserved = kMenuButtonLogical + (kYXModReservePt + kFreeCamReservePt) * aLogicalPerPt + kSafetyBufferLogical;
+	const float aAvailableWidth = m.mSafeArea.mSafeWidth - kLeftMargin - aRightReserved;
+	if (aAvailableWidth <= 0.0f || aBaseLeftWidth <= 0.0f)
+		return 1.0f;
+
+	return std::clamp(aAvailableWidth / aBaseLeftWidth, 1.0f, 1.2f);
+}
+
 } // namespace Sexy

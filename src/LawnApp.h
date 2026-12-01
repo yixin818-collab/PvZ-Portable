@@ -215,6 +215,12 @@ public:
 	bool							WantsWidescreenMode() const override;
 	int								GetWidescreenBackdropWidth() const override;
 	int								GetWidescreenBackdropLeft() const override;
+	bool							CanHandleFreeCameraPinch() const override;
+	void							OnTouchPinchBegin(float theMidX, float theMidY, float theDist) override;
+	void							OnTouchPinchUpdate(float theMidX, float theMidY, float theDist) override;
+	void							OnTouchPinchEnd() override;
+	void							OnTouchTwoFingerDoubleTap() override;
+	void							OnCancelActiveSingleTouch() override;
 	bool							ChangeDirHook(const char* theIntendedPath) override;
 	virtual bool					NeedRegister();
 	virtual void					UpdateRegisterInfo();

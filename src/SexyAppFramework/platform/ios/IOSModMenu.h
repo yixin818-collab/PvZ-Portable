@@ -51,7 +51,10 @@ enum class ActionId
 	SANDBOX_SPAWN_ONE,
 	SANDBOX_SPAWN_ALL_ROWS,
 	SANDBOX_CLEAR_ZOMBIES,
-	SET_PAUSE_NATURAL_SPAWNING
+	SET_PAUSE_NATURAL_SPAWNING,
+	SET_ENABLE_FREE_CAMERA,
+	RESET_FREE_CAMERA,
+	RESET_AND_DISABLE_FREE_CAMERA
 };
 
 struct State
@@ -77,6 +80,9 @@ struct State
 	bool mSharpen = true;
 	bool mShowZombieHealthBars = true;
 	bool mShowDamageNumbers = true;
+	bool mEnableFreeCamera = true;
+	bool mShowFreeCameraButton = false;
+	bool mIsCameraZoomed = false;
 	bool mUnlockAll = false;
 	float mSpeedMultiplier = 1.0f;
 };

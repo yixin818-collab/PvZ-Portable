@@ -59,6 +59,7 @@ namespace ModMenuConfig
 	bool gPauseNaturalSpawning = false;
 	bool gShowZombieHealthBars = true;
 	bool gShowDamageNumbers = true;
+	bool gEnableFreeCamera = true;
 	bool gUnlockAllModes = false;
 
 	static std::string GetConfigFilePath()
@@ -106,6 +107,8 @@ namespace ModMenuConfig
 				gShowZombieHealthBars = ParseBoolValue(aVal, gShowZombieHealthBars);
 			else if (aKey == "damage_numbers")
 				gShowDamageNumbers = ParseBoolValue(aVal, gShowDamageNumbers);
+			else if (aKey == "free_camera")
+				gEnableFreeCamera = ParseBoolValue(aVal, gEnableFreeCamera);
 			else if (aKey == "unlock_all")
 				gUnlockAllModes = ParseBoolValue(aVal, gUnlockAllModes);
 		}
@@ -123,6 +126,7 @@ namespace ModMenuConfig
 		aFile << "sharpen=" << (Sexy::gEnableSharpening ? 1 : 0) << "\n";
 		aFile << "zombie_health_bars=" << (gShowZombieHealthBars ? 1 : 0) << "\n";
 		aFile << "damage_numbers=" << (gShowDamageNumbers ? 1 : 0) << "\n";
+		aFile << "free_camera=" << (gEnableFreeCamera ? 1 : 0) << "\n";
 		aFile << "unlock_all=" << (gUnlockAllModes ? 1 : 0) << "\n";
 	}
 }
@@ -261,6 +265,9 @@ void ModMenu::SyncLayoutAndZOrder()
 	aState.mSharpen = Sexy::gEnableSharpening;
 	aState.mShowZombieHealthBars = ModMenuConfig::gShowZombieHealthBars;
 	aState.mShowDamageNumbers = ModMenuConfig::gShowDamageNumbers;
+	aState.mEnableFreeCamera = ModMenuConfig::gEnableFreeCamera;
+	aState.mShowFreeCameraButton = aShouldShow && (aBoard != nullptr && mApp->mGameScene == GameScenes::SCENE_PLAYING);
+	aState.mIsCameraZoomed = (aBoard != nullptr && aBoard->mCamZoom > 1.02f);
 	aState.mUnlockAll = ModMenuConfig::gUnlockAllModes;
 	aState.mSpeedMultiplier = gGameSpeedMultiplier;
 
@@ -620,6 +627,37 @@ void ModMenu::HandleNativeAction(IOSModMenu::ActionId theAction, int theIntValue
 		ModMenuConfig::gPauseNaturalSpawning = aToggleOn;
 		mApp->PlaySample(Sexy::SOUND_BUTTONCLICK);
 		IOSHaptics::PlayLight();
+		break;
+
+	case IOSModMenu::ActionId::SET_ENABLE_FREE_CAMERA:
+		ModMenuConfig::gEnableFreeCamera = aToggleOn;
+		ModMenuConfig::Save();
+		if (!ModMenuConfig::gEnableFreeCamera && aBoard != nullptr)
+		{
+			aBoard->RequestFreeCameraReset(true);
+		}
+		mApp->PlaySample(Sexy::SOUND_BUTTONCLICK);
+		IOSHaptics::PlayLight();
+		break;
+
+	case IOSModMenu::ActionId::RESET_FREE_CAMERA:
+		if (aBoard != nullptr)
+		{
+			aBoard->RequestFreeCameraReset(false);
+		}
+		mApp->PlaySample(Sexy::SOUND_BUTTONCLICK);
+		IOSHaptics::PlayLight();
+		break;
+
+	case IOSModMenu::ActionId::RESET_AND_DISABLE_FREE_CAMERA:
+		ModMenuConfig::gEnableFreeCamera = false;
+		ModMenuConfig::Save();
+		if (aBoard != nullptr)
+		{
+			aBoard->RequestFreeCameraReset(true);
+		}
+		mApp->PlaySample(Sexy::SOUND_BUTTONCLICK);
+		IOSHaptics::PlayMedium();
 		break;
 	}
 }

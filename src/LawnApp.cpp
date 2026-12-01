@@ -1845,6 +1845,41 @@ int LawnApp::GetWidescreenBackdropLeft() const
 	return -BOARD_OFFSET;
 }
 
+bool LawnApp::CanHandleFreeCameraPinch() const
+{
+	return (mBoard != nullptr) && mBoard->CanUseFreeCamera();
+}
+
+void LawnApp::OnTouchPinchBegin(float theMidX, float theMidY, float theDist)
+{
+	if (mBoard != nullptr)
+		mBoard->OnFreeCameraPinchBegin(theMidX, theMidY, theDist);
+}
+
+void LawnApp::OnTouchPinchUpdate(float theMidX, float theMidY, float theDist)
+{
+	if (mBoard != nullptr)
+		mBoard->OnFreeCameraPinchUpdate(theMidX, theMidY, theDist);
+}
+
+void LawnApp::OnTouchPinchEnd()
+{
+	if (mBoard != nullptr)
+		mBoard->OnFreeCameraPinchEnd();
+}
+
+void LawnApp::OnTouchTwoFingerDoubleTap()
+{
+	if (mBoard != nullptr)
+		mBoard->OnFreeCameraTwoFingerDoubleTap();
+}
+
+void LawnApp::OnCancelActiveSingleTouch()
+{
+	if (mBoard != nullptr)
+		mBoard->CancelActiveTouchForPinch();
+}
+
 
 void LawnApp::ButtonPress(int) {}
 void LawnApp::ButtonDownTick(int) {}

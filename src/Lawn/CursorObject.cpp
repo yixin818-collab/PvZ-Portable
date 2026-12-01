@@ -250,6 +250,7 @@ void CursorPreview::Update()
 	int aMouseX = mApp->mWidgetManager->mLastMouseX - mBoard->mX;
 	int aMouseY = mApp->mWidgetManager->mLastMouseY - mBoard->mY;
 	mBoard->ApplyTouchDragOffset(aMouseX, aMouseY);
+	mBoard->ScreenToWorld(aMouseX, aMouseY, aMouseX, aMouseY);
 	mGridX = mBoard->PlantingPixelToGridX(aMouseX, aMouseY, aSeedType);
 	mGridY = mBoard->PlantingPixelToGridY(aMouseX, aMouseY, aSeedType);
 	if (mGridX >= 0 && mGridX < MAX_GRID_SIZE_X && mGridY >= 0 && mGridY <= MAX_GRID_SIZE_Y)

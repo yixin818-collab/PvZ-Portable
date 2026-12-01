@@ -50,6 +50,7 @@
 #include "../PvzpLib/EffectSystem.h"
 #include "../PvzpLib/PvzpStringFile.h"
 #include "graphics/DisplayLayout.h"
+#include "graphics/GLInterface.h"
 #include "platform/ios/IOSHaptics.h"
 #include "graphics/ImageFont.h"
 #include "sound/SoundManager.h"
@@ -1346,6 +1347,7 @@ void Board::InitLevel()
 	mBoardUpdateCounter = 0;
 	ClearDamageFloatTexts();
 	ClearSandboxCommands();
+	ResetFreeCameraImmediate();
 	mEnableGraveStones = false;
 	mSodPosition = 0;
 	mPrevBoardResult = mApp->mBoardResult;
@@ -2855,6 +2857,333 @@ void Board::ProcessSandboxCommands()
 	}
 }
 
+bool Board::CanUseFreeCamera() const
+{
+	return PVZP_TARGET_IOS &&
+		ModMenuConfig::gEnableFreeCamera &&
+		mApp != nullptr &&
+		mApp->mGameScene == GameScenes::SCENE_PLAYING &&
+		!mPaused &&
+		mBoardFadeOutCounter < 0 &&
+		mApp->GetDialogCount() == 0;
+}
+
+void Board::ClampFreeCamera()
+{
+	mCamZoom = std::clamp(mCamZoom, 1.0f, 4.0f);
+	if (mCamZoom <= 1.0005f)
+	{
+		mCamZoom = 1.0f;
+		mCamPanX = 0.0f;
+		mCamPanY = 0.0f;
+		return;
+	}
+
+	const Sexy::DisplayMetrics& aMetrics = Sexy::GetDisplayMetrics();
+	const float aViewLeft = aMetrics.mViewLeft;
+	const float aViewRight = aMetrics.mViewLeft + aMetrics.mViewWidth;
+	const float aViewHeight = aMetrics.mViewHeight;
+
+	// Require visible world range [(aViewLeft - panX)/zoom, (aViewRight - panX)/zoom] <= [aViewLeft, aViewRight]
+	const float aMinPanX = aViewRight * (1.0f - mCamZoom);
+	const float aMaxPanX = aViewLeft * (1.0f - mCamZoom);
+	const float aMinPanY = aViewHeight * (1.0f - mCamZoom);
+	const float aMaxPanY = 0.0f;
+
+	mCamPanX = std::clamp(mCamPanX, std::min(aMinPanX, aMaxPanX), std::max(aMinPanX, aMaxPanX));
+	mCamPanY = std::clamp(mCamPanY, std::min(aMinPanY, aMaxPanY), std::max(aMinPanY, aMaxPanY));
+}
+
+void Board::ResetFreeCameraImmediate()
+{
+	mCamZoom = 1.0f;
+	mCamPanX = 0.0f;
+	mCamPanY = 0.0f;
+	mCamVelX = 0.0f;
+	mCamVelY = 0.0f;
+	mCamPinching = false;
+	mCamSinglePanning = false;
+	mCamSinglePanCandidate = false;
+	mCamResetAnimating = false;
+	mCamResetElapsed = 0.0f;
+	mCamSmoothResetRequested.store(false, std::memory_order_relaxed);
+	mCamImmediateResetRequested.store(false, std::memory_order_relaxed);
+}
+
+void Board::StartFreeCameraReset()
+{
+	mCamPinching = false;
+	mCamSinglePanning = false;
+	mCamSinglePanCandidate = false;
+	mCamVelX = 0.0f;
+	mCamVelY = 0.0f;
+	if (mCamZoom <= 1.001f && std::fabs(mCamPanX) < 0.5f && std::fabs(mCamPanY) < 0.5f)
+	{
+		ResetFreeCameraImmediate();
+		return;
+	}
+	mCamResetAnimating = true;
+	mCamResetElapsed = 0.0f;
+	mCamResetStartZoom = mCamZoom;
+	mCamResetStartPanX = mCamPanX;
+	mCamResetStartPanY = mCamPanY;
+}
+
+void Board::RequestFreeCameraReset(bool theImmediate)
+{
+	if (theImmediate)
+	{
+		mCamImmediateResetRequested.store(true, std::memory_order_release);
+	}
+	else
+	{
+		mCamSmoothResetRequested.store(true, std::memory_order_release);
+	}
+}
+
+void Board::UpdateFreeCamera()
+{
+	if (mCamImmediateResetRequested.exchange(false, std::memory_order_acquire))
+	{
+		ResetFreeCameraImmediate();
+		return;
+	}
+
+	if (!CanUseFreeCamera())
+	{
+		if (mCamZoom != 1.0f || mCamPanX != 0.0f || mCamPanY != 0.0f || mCamResetAnimating || mCamPinching || mCamSinglePanning)
+		{
+			ResetFreeCameraImmediate();
+		}
+		return;
+	}
+
+	if (mCamSmoothResetRequested.exchange(false, std::memory_order_acquire))
+	{
+		StartFreeCameraReset();
+	}
+
+	constexpr float kDeltaTime = 0.01f;
+	if (mCamResetAnimating)
+	{
+		constexpr float kResetDuration = 0.22f;
+		mCamResetElapsed += kDeltaTime;
+		const float t = std::clamp(mCamResetElapsed / kResetDuration, 0.0f, 1.0f);
+		const float inv = 1.0f - t;
+		const float ease = 1.0f - inv * inv * inv;
+
+		mCamZoom = mCamResetStartZoom + (1.0f - mCamResetStartZoom) * ease;
+		mCamPanX = mCamResetStartPanX * (1.0f - ease);
+		mCamPanY = mCamResetStartPanY * (1.0f - ease);
+		ClampFreeCamera();
+
+		if (t >= 1.0f)
+		{
+			ResetFreeCameraImmediate();
+		}
+		MarkDirty();
+		return;
+	}
+
+	if (!mCamPinching && !mCamSinglePanning && IsFreeCameraZoomed())
+	{
+		if (std::fabs(mCamVelX) > 1.5f || std::fabs(mCamVelY) > 1.5f)
+		{
+			mCamPanX += mCamVelX * kDeltaTime;
+			mCamPanY += mCamVelY * kDeltaTime;
+			constexpr float kInertiaDampPerTick = 0.88f;
+			mCamVelX *= kInertiaDampPerTick;
+			mCamVelY *= kInertiaDampPerTick;
+			ClampFreeCamera();
+			MarkDirty();
+		}
+		else
+		{
+			mCamVelX = 0.0f;
+			mCamVelY = 0.0f;
+		}
+	}
+}
+
+void Board::OnFreeCameraPinchBegin(float theMidX, float theMidY, float theDist)
+{
+	if (!CanUseFreeCamera())
+		return;
+
+	mCamResetAnimating = false;
+	mCamSinglePanning = false;
+	mCamSinglePanCandidate = false;
+	mCamVelX = 0.0f;
+	mCamVelY = 0.0f;
+	mCamPinching = true;
+	mCamPinchPrevMidX = theMidX - static_cast<float>(mX);
+	mCamPinchPrevMidY = theMidY - static_cast<float>(mY);
+	mCamPinchPrevDist = std::max(theDist, 10.0f);
+	mCamPinchLastTimeNS = SDL_GetTicksNS();
+}
+
+void Board::OnFreeCameraPinchUpdate(float theMidX, float theMidY, float theDist)
+{
+	if (!mCamPinching || !CanUseFreeCamera())
+		return;
+
+	const float aCurMidX = theMidX - static_cast<float>(mX);
+	const float aCurMidY = theMidY - static_cast<float>(mY);
+	const float aCurDist = std::max(theDist, 10.0f);
+
+	// Anchor world coordinate currently beneath the previous two-finger midpoint
+	const float aWorldAnchorX = (mCamPinchPrevMidX - mCamPanX) / mCamZoom;
+	const float aWorldAnchorY = (mCamPinchPrevMidY - mCamPanY) / mCamZoom;
+
+	const float aScaleRatio = (mCamPinchPrevDist > 10.0f) ? (aCurDist / mCamPinchPrevDist) : 1.0f;
+	const float aNewZoom = std::clamp(mCamZoom * aScaleRatio, 1.0f, 4.0f);
+
+	const float aPrevPanX = mCamPanX;
+	const float aPrevPanY = mCamPanY;
+	mCamZoom = aNewZoom;
+	mCamPanX = aCurMidX - aWorldAnchorX * mCamZoom;
+	mCamPanY = aCurMidY - aWorldAnchorY * mCamZoom;
+	ClampFreeCamera();
+
+	const uint64_t aNowNS = SDL_GetTicksNS();
+	if (aNowNS > mCamPinchLastTimeNS)
+	{
+		const float aDt = std::clamp(static_cast<float>(aNowNS - mCamPinchLastTimeNS) * 1e-9f, 0.002f, 0.05f);
+		const float aInstVx = (mCamPanX - aPrevPanX) / aDt;
+		const float aInstVy = (mCamPanY - aPrevPanY) / aDt;
+		mCamVelX = mCamVelX * 0.55f + std::clamp(aInstVx, -900.0f, 900.0f) * 0.45f;
+		mCamVelY = mCamVelY * 0.55f + std::clamp(aInstVy, -900.0f, 900.0f) * 0.45f;
+	}
+
+	mCamPinchPrevMidX = aCurMidX;
+	mCamPinchPrevMidY = aCurMidY;
+	mCamPinchPrevDist = aCurDist;
+	mCamPinchLastTimeNS = aNowNS;
+	MarkDirty();
+}
+
+void Board::OnFreeCameraPinchEnd()
+{
+	if (!mCamPinching)
+		return;
+
+	mCamPinching = false;
+	if (mCamZoom < 1.05f)
+	{
+		StartFreeCameraReset();
+	}
+	else
+	{
+		const uint64_t aNowNS = SDL_GetTicksNS();
+		if (aNowNS >= mCamPinchLastTimeNS && (aNowNS - mCamPinchLastTimeNS) > 80000000ULL)
+		{
+			mCamVelX = 0.0f;
+			mCamVelY = 0.0f;
+		}
+		else
+		{
+			mCamVelX *= 0.65f;
+			mCamVelY *= 0.65f;
+		}
+	}
+	MarkDirty();
+}
+
+void Board::OnFreeCameraTwoFingerDoubleTap()
+{
+	if (!CanUseFreeCamera())
+		return;
+
+	if (mCamZoom > 1.01f || std::fabs(mCamPanX) > 1.0f || std::fabs(mCamPanY) > 1.0f)
+	{
+		StartFreeCameraReset();
+		IOSHaptics::PlayLight();
+	}
+}
+
+void Board::CancelActiveTouchForPinch()
+{
+	if (mTouchDragMode == TouchDragMode::PLANT && IsPlantInCursor())
+	{
+		RefreshSeedPacketFromCursor();
+	}
+	else if (mTouchDragMode == TouchDragMode::SHOVEL && mCursorObject->mCursorType == CursorType::CURSOR_TYPE_SHOVEL)
+	{
+		ClearCursor();
+	}
+	mTouchDragMode = TouchDragMode::NONE;
+	mTouchDragMoved = false;
+	mTouchDragLeftSource = false;
+	mCamSinglePanCandidate = false;
+	mCamSinglePanning = false;
+	mCamVelX = 0.0f;
+	mCamVelY = 0.0f;
+	MarkDirty();
+}
+
+void Board::ScreenToWorld(int theScreenX, int theScreenY, int& outWorldX, int& outWorldY) const
+{
+	if (!IsFreeCameraZoomed())
+	{
+		outWorldX = theScreenX;
+		outWorldY = theScreenY;
+		return;
+	}
+	outWorldX = static_cast<int>(std::lround((static_cast<float>(theScreenX) - mCamPanX) / mCamZoom));
+	outWorldY = static_cast<int>(std::lround((static_cast<float>(theScreenY) - mCamPanY) / mCamZoom));
+}
+
+bool Board::IsPointInTopHUD(int theScreenX, int theScreenY) const
+{
+	if (mMenuButton && !mMenuButton->mBtnNoDraw &&
+		theScreenX >= mMenuButton->mX && theScreenX < mMenuButton->mX + mMenuButton->mWidth &&
+		theScreenY >= mMenuButton->mY && theScreenY < mMenuButton->mY + mMenuButton->mHeight)
+	{
+		return true;
+	}
+
+	if (mStoreButton && !mStoreButton->mBtnNoDraw &&
+		theScreenX >= mStoreButton->mX && theScreenX < mStoreButton->mX + mStoreButton->mWidth &&
+		theScreenY >= mStoreButton->mY && theScreenY < mStoreButton->mY + mStoreButton->mHeight)
+	{
+		return true;
+	}
+
+	if (mSeedBank && !mApp->IsChallengeWithoutSeedBank() &&
+		theScreenX >= mSeedBank->mX && theScreenX < mSeedBank->mX + mSeedBank->mWidth &&
+		theScreenY >= mSeedBank->mY && theScreenY < mSeedBank->mY + mSeedBank->mHeight)
+	{
+		return true;
+	}
+
+	if (mShowShovel && const_cast<Board*>(this)->GetShovelButtonRect().Contains(theScreenX, theScreenY))
+	{
+		return true;
+	}
+
+	return false;
+}
+
+void Board::GetVisibleWorldBoundsX(int& outLeft, int& outRight) const
+{
+	if (IsFreeCameraZoomed())
+	{
+		const Sexy::DisplayMetrics& aMetrics = Sexy::GetDisplayMetrics();
+		outLeft = static_cast<int>(std::floor((aMetrics.mViewLeft - mCamPanX) / mCamZoom)) - mX;
+		outRight = static_cast<int>(std::ceil((aMetrics.mViewLeft + aMetrics.mViewWidth - mCamPanX) / mCamZoom)) - mX;
+		return;
+	}
+	if (Sexy::IsWidescreenBattleMode())
+	{
+		const Sexy::DisplayMetrics& aMetrics = Sexy::GetDisplayMetrics();
+		outLeft = static_cast<int>(std::floor(aMetrics.mViewLeft)) - mX;
+		outRight = static_cast<int>(std::ceil(aMetrics.mViewLeft + aMetrics.mViewWidth)) - mX;
+		return;
+	}
+	outLeft = 0;
+	outRight = mWidth;
+}
+
 void Board::RemoveZombiesForRepick()
 {
 	for (Zombie* aZombie : mZombies)
@@ -3282,6 +3611,7 @@ void Board::DrawTouchDragHighlight(Graphics* g)
 	int aAimX = mApp->mWidgetManager->mLastMouseX - mX;
 	int aAimY = mApp->mWidgetManager->mLastMouseY - mY;
 	ApplyTouchDragOffset(aAimX, aAimY);
+	ScreenToWorld(aAimX, aAimY, aAimX, aAimY);
 
 	const int aMaxRows = StageHas6Rows() ? 6 : 5;
 	const int aTileW = 80;
@@ -3343,6 +3673,56 @@ void Board::MouseDrag(int x, int y)
 {
 	Widget::MouseDrag(x, y);
 	mChallenge->MouseMove(x, y);
+
+	if (mCamSinglePanCandidate || mCamSinglePanning)
+	{
+		if (!CanUseFreeCamera() || !IsFreeCameraZoomed() || mCamPinching ||
+			mCursorObject->mCursorType != CursorType::CURSOR_TYPE_NORMAL)
+		{
+			mCamSinglePanCandidate = false;
+			mCamSinglePanning = false;
+			return;
+		}
+
+		if (!mCamSinglePanning)
+		{
+			const int aDx = x - mCamPanDownX;
+			const int aDy = y - mCamPanDownY;
+			if (aDx * aDx + aDy * aDy < 100) // 10 logical px deadzone
+			{
+				return;
+			}
+			mCamSinglePanning = true;
+			mCamPanLastX = x;
+			mCamPanLastY = y;
+			mCamPanLastTimeNS = SDL_GetTicksNS();
+			mCamVelX = 0.0f;
+			mCamVelY = 0.0f;
+			return;
+		}
+
+		const float aPrevPanX = mCamPanX;
+		const float aPrevPanY = mCamPanY;
+		mCamPanX += static_cast<float>(x - mCamPanLastX);
+		mCamPanY += static_cast<float>(y - mCamPanLastY);
+		ClampFreeCamera();
+
+		const uint64_t aNowNS = SDL_GetTicksNS();
+		if (aNowNS > mCamPanLastTimeNS)
+		{
+			const float aDt = std::clamp(static_cast<float>(aNowNS - mCamPanLastTimeNS) * 1e-9f, 0.002f, 0.05f);
+			const float aInstVx = (mCamPanX - aPrevPanX) / aDt;
+			const float aInstVy = (mCamPanY - aPrevPanY) / aDt;
+			mCamVelX = mCamVelX * 0.55f + std::clamp(aInstVx, -900.0f, 900.0f) * 0.45f;
+			mCamVelY = mCamVelY * 0.55f + std::clamp(aInstVy, -900.0f, 900.0f) * 0.45f;
+		}
+
+		mCamPanLastX = x;
+		mCamPanLastY = y;
+		mCamPanLastTimeNS = aNowNS;
+		MarkDirty();
+		return;
+	}
 
 	if (mTouchDragMode == TouchDragMode::NONE)
 		return;
@@ -3408,7 +3788,10 @@ void Board::MouseDrag(int x, int y)
 	{
 		if (mCursorObject->mCursorType == CursorType::CURSOR_TYPE_NORMAL)
 		{
-			if (CollectCoinsAt(x, y))
+			int aWorldX = x;
+			int aWorldY = y;
+			ScreenToWorld(x, y, aWorldX, aWorldY);
+			if (CollectCoinsAt(aWorldX, aWorldY))
 			{
 				MarkDirty();
 			}
@@ -3563,20 +3946,31 @@ void Board::UpdateMousePosition()
 			ApplyTouchDragOffset(aToolX, aToolY);
 			HitResult aShovelHit;
 			MouseHitTest(aToolX, aToolY, &aShovelHit);
-			HighlightPlantsForMouse(aToolX, aToolY, &aShovelHit);
+			int aToolWorldX = aToolX;
+			int aToolWorldY = aToolY;
+			ScreenToWorld(aToolX, aToolY, aToolWorldX, aToolWorldY);
+			HighlightPlantsForMouse(aToolWorldX, aToolWorldY, &aShovelHit);
 		}
 		else
 		{
-			HighlightPlantsForMouse(aMouseX, aMouseY, &aHitResult);
+			int aToolWorldX = aMouseX;
+			int aToolWorldY = aMouseY;
+			ScreenToWorld(aMouseX, aMouseY, aToolWorldX, aToolWorldY);
+			HighlightPlantsForMouse(aToolWorldX, aToolWorldY, &aHitResult);
 		}
 		return;
 	}
 
 	// coffee bean and wall-nut first aid highlighting
+	int aPlantHighlightX = mApp->mWidgetManager->mLastMouseX - mX;
+	int aPlantHighlightY = mApp->mWidgetManager->mLastMouseY - mY;
+	ApplyTouchDragOffset(aPlantHighlightX, aPlantHighlightY);
+	ScreenToWorld(aPlantHighlightX, aPlantHighlightY, aPlantHighlightX, aPlantHighlightY);
+
 	if (aCursorSeedType == SeedType::SEED_INSTANT_COFFEE)
 	{
-		int aGridX = PlantingPixelToGridX(mApp->mWidgetManager->mLastMouseX, mApp->mWidgetManager->mLastMouseY, aCursorSeedType);
-		int aGridY = PlantingPixelToGridY(mApp->mWidgetManager->mLastMouseX, mApp->mWidgetManager->mLastMouseY, aCursorSeedType);
+		int aGridX = PlantingPixelToGridX(aPlantHighlightX, aPlantHighlightY, aCursorSeedType);
+		int aGridY = PlantingPixelToGridY(aPlantHighlightX, aPlantHighlightY, aCursorSeedType);
 
 		Plant* aPlant = GetTopPlantAt(aGridX, aGridY, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION);
 		if (aPlant && aPlant->mIsAsleep && CanPlantAt(aGridX, aGridY, SeedType::SEED_INSTANT_COFFEE) == PlantingReason::PLANTING_OK)
@@ -3586,8 +3980,8 @@ void Board::UpdateMousePosition()
 	}
 	else if (aCursorSeedType == SeedType::SEED_WALLNUT || aCursorSeedType == SeedType::SEED_TALLNUT)
 	{
-		int aGridX = PlantingPixelToGridX(mApp->mWidgetManager->mLastMouseX, mApp->mWidgetManager->mLastMouseY, aCursorSeedType);
-		int aGridY = PlantingPixelToGridY(mApp->mWidgetManager->mLastMouseX, mApp->mWidgetManager->mLastMouseY, aCursorSeedType);
+		int aGridX = PlantingPixelToGridX(aPlantHighlightX, aPlantHighlightY, aCursorSeedType);
+		int aGridY = PlantingPixelToGridY(aPlantHighlightX, aPlantHighlightY, aCursorSeedType);
 
 		Plant* aPlant = GetTopPlantAt(aGridX, aGridY, PlantPriority::TOPPLANT_ONLY_PUMPKIN);
 		if (aPlant && aPlant->mSeedType == aCursorSeedType && CanPlantAt(aGridX, aGridY, aCursorSeedType) == PlantingReason::PLANTING_OK)
@@ -3597,8 +3991,8 @@ void Board::UpdateMousePosition()
 	}
 	else if (aCursorSeedType == SeedType::SEED_PUMPKINSHELL)
 	{
-		int aGridX = PlantingPixelToGridX(mApp->mWidgetManager->mLastMouseX, mApp->mWidgetManager->mLastMouseY, aCursorSeedType);
-		int aGridY = PlantingPixelToGridY(mApp->mWidgetManager->mLastMouseX, mApp->mWidgetManager->mLastMouseY, aCursorSeedType);
+		int aGridX = PlantingPixelToGridX(aPlantHighlightX, aPlantHighlightY, aCursorSeedType);
+		int aGridY = PlantingPixelToGridY(aPlantHighlightX, aPlantHighlightY, aCursorSeedType);
 
 		Plant* aPlant = GetTopPlantAt(aGridX, aGridY, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION);
 		if (aPlant && aPlant->mSeedType == SeedType::SEED_PUMPKINSHELL && CanPlantAt(aGridX, aGridY, SeedType::SEED_PUMPKINSHELL) == PlantingReason::PLANTING_OK)
@@ -4560,6 +4954,10 @@ bool Board::MouseHitTest(int x, int y, HitResult* theHitResult)
 		return true;
 	}
 
+	int aWorldX = x;
+	int aWorldY = y;
+	ScreenToWorld(x, y, aWorldX, aWorldY);
+
 	if (mCursorObject->mCursorType == CursorType::CURSOR_TYPE_NORMAL || mCursorObject->mCursorType == CursorType::CURSOR_TYPE_HAMMER)
 	{
 		Coin* aTopCoin = nullptr;
@@ -4568,7 +4966,7 @@ bool Board::MouseHitTest(int x, int y, HitResult* theHitResult)
 			if (aCoin->mDead)
 				continue;
 			HitResult aHitResultCoin;
-			if (aCoin->MouseHitTest(x, y, &aHitResultCoin))
+			if (aCoin->MouseHitTest(aWorldX, aWorldY, &aHitResultCoin))
 			{
 				aCoin = (Coin*)aHitResultCoin.mObject;
 				if (aTopCoin == nullptr || aCoin->mRenderOrder >= aTopCoin->mRenderOrder)
@@ -4601,7 +4999,7 @@ bool Board::MouseHitTest(int x, int y, HitResult* theHitResult)
 		if (canClick && aStinky)
 		{
 			Rect aStinkyRect(aStinky->mPosX - 6, aStinky->mPosY - 10, 84, 90);
-			if (aStinkyRect.Contains(x, y))
+			if (aStinkyRect.Contains(aWorldX, aWorldY))
 			{
 				theHitResult->mObjectType = GameObjectType::OBJECT_TYPE_STINKY;
 				return true;
@@ -4610,7 +5008,7 @@ bool Board::MouseHitTest(int x, int y, HitResult* theHitResult)
 	}
 	if (mApp->mGameMode == GameMode::GAMEMODE_TREE_OF_WISDOM)
 	{
-		if (mCursorObject->mCursorType == CursorType::CURSOR_TYPE_TREE_FOOD && mChallenge->TreeOfWisdomHitTest(x, y, theHitResult))
+		if (mCursorObject->mCursorType == CursorType::CURSOR_TYPE_TREE_FOOD && mChallenge->TreeOfWisdomHitTest(aWorldX, aWorldY, theHitResult))
 		{
 			return true;
 		}
@@ -4641,7 +5039,7 @@ bool Board::MouseHitTest(int x, int y, HitResult* theHitResult)
 		}
 	}
 
-	if (MouseHitTestPlant(x, y, theHitResult))
+	if (MouseHitTestPlant(aWorldX, aWorldY, theHitResult))
 		return true;
 
 	if (mApp->IsScaryPotterLevel() &&
@@ -4651,7 +5049,7 @@ bool Board::MouseHitTest(int x, int y, HitResult* theHitResult)
 		mApp->GetDialog(Dialogs::DIALOG_GAME_OVER) == nullptr &&
 		mApp->GetDialog(Dialogs::DIALOG_CONTINUE) == nullptr)
 	{
-		GridItem* aScaryPot = GetGridItemAt(GridItemType::GRIDITEM_SCARY_POT, PixelToGridX(x, y), PixelToGridY(x, y));
+		GridItem* aScaryPot = GetGridItemAt(GridItemType::GRIDITEM_SCARY_POT, PixelToGridX(aWorldX, aWorldY), PixelToGridY(aWorldX, aWorldY));
 		if (aScaryPot)
 		{
 			theHitResult->mObject = aScaryPot;
@@ -4663,7 +5061,7 @@ bool Board::MouseHitTest(int x, int y, HitResult* theHitResult)
 	if (mApp->IsSlotMachineLevel())
 	{
 		Rect aSlotMachineHandleRect = mChallenge->SlotMachineGetHandleRect();
-		if (aSlotMachineHandleRect.Contains(x, y) && mChallenge->mChallengeState == ChallengeState::STATECHALLENGE_NORMAL && !HasLevelAwardDropped())
+		if (aSlotMachineHandleRect.Contains(aWorldX, aWorldY) && mChallenge->mChallengeState == ChallengeState::STATECHALLENGE_NORMAL && !HasLevelAwardDropped())
 		{
 			theHitResult->mObjectType = GameObjectType::OBJECT_TYPE_SLOT_MACHINE_HANDLE;
 			return true;
@@ -4786,6 +5184,10 @@ void Board::MouseDown(int x, int y, int theClickCount)
 	mTouchDragMode = TouchDragMode::NONE;
 	mTouchDragMoved = false;
 	mTouchDragLeftSource = false;
+	mCamSinglePanCandidate = false;
+	mCamSinglePanning = false;
+	mCamVelX = 0.0f;
+	mCamVelY = 0.0f;
 	mTouchDownX = x;
 	mTouchDownY = y;
 	mTouchDragX = x;
@@ -4801,6 +5203,10 @@ void Board::MouseDown(int x, int y, int theClickCount)
 	MouseHitTest(x, y, &aHitResult);
 	if (mChallenge->MouseDown(x, y, theClickCount, &aHitResult))
 		return;
+
+	int aWorldX = x;
+	int aWorldY = y;
+	ScreenToWorld(x, y, aWorldX, aWorldY);
 
 	bool aOverBoardUIButton = false;
 	if (mMenuButton->IsMouseOver() && CanInteractWithBoardButtons() && theClickCount > 0)
@@ -4851,7 +5257,7 @@ void Board::MouseDown(int x, int y, int theClickCount)
 	{
 		if (aCursor == CURSOR_TYPE_COBCANNON_TARGET)
 		{
-			MouseDownCobcannonFire(x, y, theClickCount);
+			MouseDownCobcannonFire(aWorldX, aWorldY, theClickCount);
 			UpdateCursor();
 			return;
 		}
@@ -4861,7 +5267,7 @@ void Board::MouseDown(int x, int y, int theClickCount)
 		Coin* aCoin = (Coin*)aHitResult.mObject;
 		if (aCoin->mBoard)
 		{
-			aCoin->MouseDown(x, y, theClickCount);
+			aCoin->MouseDown(aWorldX, aWorldY, theClickCount);
 		}
 		if (!aOverBoardUIButton && theClickCount > 0 && !mPaused &&
 			mApp->mGameScene == GameScenes::SCENE_PLAYING &&
@@ -4888,7 +5294,15 @@ void Board::MouseDown(int x, int y, int theClickCount)
 		aCursor == CursorType::CURSOR_TYPE_WHEEELBARROW ||
 		aCursor == CursorType::CURSOR_TYPE_TREE_FOOD)
 	{
-		MouseDownWithTool(x, y, theClickCount, aCursor);
+		if (IsFreeCameraZoomed() && IsPointInTopHUD(x, y))
+		{
+			ClearCursor();
+			mApp->PlayFoley(FoleyType::FOLEY_DROP);
+		}
+		else
+		{
+			MouseDownWithTool(aWorldX, aWorldY, theClickCount, aCursor);
+		}
 	}
 	else if (IsPlantInCursor())
 	{
@@ -4913,7 +5327,15 @@ void Board::MouseDown(int x, int y, int theClickCount)
 				}
 			}
 		}
-		MouseDownWithPlant(x, y, theClickCount);
+		if (IsFreeCameraZoomed() && IsPointInTopHUD(x, y))
+		{
+			RefreshSeedPacketFromCursor();
+			mApp->PlayFoley(FoleyType::FOLEY_DROP);
+		}
+		else
+		{
+			MouseDownWithPlant(aWorldX, aWorldY, theClickCount);
+		}
 	}
 	else
 	{
@@ -4959,14 +5381,13 @@ void Board::MouseDown(int x, int y, int theClickCount)
 			}
 			break;
 		case GameObjectType::OBJECT_TYPE_PLANT:
-			((Plant*)aHitResult.mObject)->MouseDown(x, y, theClickCount);
+			((Plant*)aHitResult.mObject)->MouseDown(aWorldX, aWorldY, theClickCount);
 			break;
 		default:
 			break;
 		}
 
-		// Priority: UI buttons > drag plant/shovel > swipe collect.
-		// Start swipe-collect only when not over UI buttons and nothing (plant/shovel/cobcannon) is held.
+		// Priority: UI buttons > drag plant/shovel > zoomed single-finger camera pan > swipe collect.
 		if (!aOverBoardUIButton && theClickCount > 0 && !mPaused &&
 			mApp->mGameScene == GameScenes::SCENE_PLAYING &&
 			mTouchDragMode == TouchDragMode::NONE &&
@@ -4974,7 +5395,20 @@ void Board::MouseDown(int x, int y, int theClickCount)
 			mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_BEGHOULED &&
 			mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_BEGHOULED_TWIST)
 		{
-			mTouchDragMode = TouchDragMode::SWIPE_COLLECT;
+			if (IsFreeCameraZoomed() && CanUseFreeCamera() && aEnableTouchGestures && !IsPointInTopHUD(x, y))
+			{
+				mCamSinglePanCandidate = true;
+				mCamSinglePanning = false;
+				mCamPanDownX = x;
+				mCamPanDownY = y;
+				mCamPanLastX = x;
+				mCamPanLastY = y;
+				mCamPanLastTimeNS = SDL_GetTicksNS();
+			}
+			else
+			{
+				mTouchDragMode = TouchDragMode::SWIPE_COLLECT;
+			}
 		}
 	}
 
@@ -5073,6 +5507,27 @@ void Board::MouseUp(int x, int y, int theClickCount)
 {
 	Widget::MouseUp(x, y, theClickCount);
 
+	if (mCamSinglePanning)
+	{
+		mCamSinglePanning = false;
+		mCamSinglePanCandidate = false;
+		const uint64_t aNowNS = SDL_GetTicksNS();
+		if (aNowNS >= mCamPanLastTimeNS && (aNowNS - mCamPanLastTimeNS) > 80000000ULL)
+		{
+			mCamVelX = 0.0f;
+			mCamVelY = 0.0f;
+		}
+		else
+		{
+			mCamVelX *= 0.80f;
+			mCamVelY *= 0.80f;
+		}
+		mIgnoreMouseUp = false;
+		MarkDirty();
+		return;
+	}
+	mCamSinglePanCandidate = false;
+
 	TouchDragMode aDragMode = mTouchDragMode;
 	bool aWasDragged = mTouchDragMoved;
 	bool aLeftSource = mTouchDragLeftSource;
@@ -5102,6 +5557,7 @@ void Board::MouseUp(int x, int y, int theClickCount)
 
 			int aDropX = x;
 			int aDropY = y - TOUCH_DRAG_OFFSET_Y;
+			ScreenToWorld(aDropX, aDropY, aDropX, aDropY);
 
 			if (mApp->IsIZombieLevel())
 			{
@@ -5156,6 +5612,7 @@ void Board::MouseUp(int x, int y, int theClickCount)
 			{
 				int aDropX = x;
 				int aDropY = y - TOUCH_DRAG_OFFSET_Y;
+				ScreenToWorld(aDropX, aDropY, aDropX, aDropY);
 				MouseDownWithTool(aDropX, aDropY, 1, CursorType::CURSOR_TYPE_SHOVEL);
 			}
 			UpdateCursor();
@@ -6304,6 +6761,7 @@ void Board::Update()
 
 	UpdateSafeAreaLayout();
 	ProcessSandboxCommands();
+	UpdateFreeCamera();
 
 	if (mPaused)
 	{
@@ -6884,6 +7342,37 @@ void Board::DrawGameObjects(Graphics* g)
 
 	std::sort(aRenderList, aRenderList + aRenderItemCount, RenderItemSortFunc);
 
+	const bool aUseWorldCamera = IsFreeCameraZoomed() && (mApp->mGLInterface != nullptr);
+	const Rect aScreenClipRect = g->mClipRect;
+	Rect aWorldClipRect = aScreenClipRect;
+	if (aUseWorldCamera)
+	{
+		const Sexy::DisplayMetrics& aMetrics = Sexy::GetDisplayMetrics();
+		const int aWorldLeft = static_cast<int>(std::floor((aMetrics.mViewLeft - mCamPanX) / mCamZoom)) - 4;
+		const int aWorldTop = static_cast<int>(std::floor((0.0f - mCamPanY) / mCamZoom)) - 4;
+		const int aWorldW = static_cast<int>(std::ceil(aMetrics.mViewWidth / mCamZoom)) + 8;
+		const int aWorldH = static_cast<int>(std::ceil(aMetrics.mViewHeight / mCamZoom)) + 8;
+		aWorldClipRect = Rect(aWorldLeft, aWorldTop, aWorldW, aWorldH);
+	}
+
+	bool aWorldCameraActive = false;
+	auto aEnterWorld = [&]() {
+		if (aUseWorldCamera && !aWorldCameraActive)
+		{
+			mApp->mGLInterface->PushWorldCamera(mCamZoom, mCamPanX, mCamPanY);
+			g->mClipRect = aWorldClipRect;
+			aWorldCameraActive = true;
+		}
+	};
+	auto aEnterScreen = [&]() {
+		if (aWorldCameraActive)
+		{
+			mApp->mGLInterface->PopWorldCamera();
+			g->mClipRect = aScreenClipRect;
+			aWorldCameraActive = false;
+		}
+	};
+
 	for (int i = 0; i < aRenderItemCount; i++)
 	{
 		RenderItem& aRenderItem = aRenderList[i];
@@ -6891,6 +7380,7 @@ void Board::DrawGameObjects(Graphics* g)
 		{
 		case RenderObjectType::RENDER_ITEM_PLANT:
 		{
+			aEnterWorld();
 			Plant* aPlant = aRenderItem.mPlant;
 			if (aPlant->BeginDraw(g))
 			{
@@ -6902,6 +7392,7 @@ void Board::DrawGameObjects(Graphics* g)
 
 		case RenderObjectType::RENDER_ITEM_PLANT_OVERLAY:
 		{
+			aEnterWorld();
 			Plant* aPlant = aRenderItem.mPlant;
 			if (aPlant->BeginDraw(g))
 			{
@@ -6913,6 +7404,7 @@ void Board::DrawGameObjects(Graphics* g)
 
 		case RenderObjectType::RENDER_ITEM_PLANT_MAGNET_ITEMS:
 		{
+			aEnterWorld();
 			Plant* aPlant = aRenderItem.mPlant;
 			if (aPlant->BeginDraw(g))
 			{
@@ -6924,6 +7416,7 @@ void Board::DrawGameObjects(Graphics* g)
 
 		case RenderObjectType::RENDER_ITEM_MOWER:
 		{
+			aEnterWorld();
 			LawnMower* aLawnMower = aRenderItem.mMower;
 			aLawnMower->Draw(g);
 			break;
@@ -6931,6 +7424,7 @@ void Board::DrawGameObjects(Graphics* g)
 
 		case RenderObjectType::RENDER_ITEM_ZOMBIE:
 		{
+			aEnterWorld();
 			Zombie* aZombie = aRenderItem.mZombie;
 			if (aZombie->BeginDraw(g))
 			{
@@ -6942,6 +7436,7 @@ void Board::DrawGameObjects(Graphics* g)
 
 		case RenderObjectType::RENDER_ITEM_ZOMBIE_SHADOW:
 		{
+			aEnterWorld();
 			Zombie* aZombie = aRenderItem.mZombie;
 			if (aZombie->BeginDraw(g))
 			{
@@ -6953,6 +7448,7 @@ void Board::DrawGameObjects(Graphics* g)
 
 		case RenderObjectType::RENDER_ITEM_ZOMBIE_BUNGEE_TARGET:
 		{
+			aEnterWorld();
 			Zombie* aZombie = aRenderItem.mZombie;
 			aZombie->DrawBungeeTarget(g);
 			break;
@@ -6960,6 +7456,7 @@ void Board::DrawGameObjects(Graphics* g)
 
 		case RenderObjectType::RENDER_ITEM_BOSS_PART:
 		{
+			aEnterWorld();
 			Zombie* aBossZombie = GetBossZombie();
 			if (aBossZombie && aBossZombie->BeginDraw(g))
 			{
@@ -6971,6 +7468,7 @@ void Board::DrawGameObjects(Graphics* g)
 
 		case RenderObjectType::RENDER_ITEM_COIN:
 		{
+			aEnterWorld();
 			Coin* aCoin = aRenderItem.mCoin;
 			if (aCoin->BeginDraw(g))
 			{
@@ -6982,6 +7480,7 @@ void Board::DrawGameObjects(Graphics* g)
 
 		case RenderObjectType::RENDER_ITEM_PROJECTILE:
 		{
+			aEnterWorld();
 			Projectile* aProjectile = aRenderItem.mProjectile;
 			if (aProjectile->BeginDraw(g))
 			{
@@ -6993,6 +7492,7 @@ void Board::DrawGameObjects(Graphics* g)
 
 		case RenderObjectType::RENDER_ITEM_PROJECTILE_SHADOW:
 		{
+			aEnterWorld();
 			Projectile* aProjectile = aRenderItem.mProjectile;
 			if (aProjectile->BeginDraw(g))
 			{
@@ -7004,6 +7504,7 @@ void Board::DrawGameObjects(Graphics* g)
 
 		case RenderObjectType::RENDER_ITEM_CURSOR_PREVIEW:
 		{
+			aEnterWorld();
 			CursorPreview* aCursorPreview = aRenderItem.mCursorPreview;
 			if (aCursorPreview->BeginDraw(g))
 			{
@@ -7015,6 +7516,7 @@ void Board::DrawGameObjects(Graphics* g)
 
 		case RenderObjectType::RENDER_ITEM_GRID_ITEM:
 		{
+			aEnterWorld();
 			GridItem* aGridItem = aRenderItem.mGridItem;
 			aGridItem->DrawGridItem(g);
 			break;
@@ -7022,17 +7524,20 @@ void Board::DrawGameObjects(Graphics* g)
 
 		case RenderObjectType::RENDER_ITEM_GRID_ITEM_OVERLAY:
 		{
+			aEnterWorld();
 			GridItem* aGridItem = aRenderItem.mGridItem;
 			aGridItem->DrawGridItemOverlay(g);
 			break;
 		}
 
 		case RenderObjectType::RENDER_ITEM_ICE:
+			aEnterWorld();
 			DrawIce(g, aRenderItem.mBoardGridY);
 			break;
 
 		case RenderObjectType::RENDER_ITEM_PARTICLE:
 		{
+			aEnterWorld();
 			PvzpParticleSystem* aParticle = aRenderItem.mParticleSytem;
 			aParticle->Draw(g);
 			break;
@@ -7040,42 +7545,56 @@ void Board::DrawGameObjects(Graphics* g)
 
 		case RenderObjectType::RENDER_ITEM_REANIMATION:
 		{
+			aEnterWorld();
 			Reanimation* aReanimation = aRenderItem.mReanimation;
 			aReanimation->Draw(g);
 			break;
 		}
 
 		case RenderObjectType::RENDER_ITEM_COIN_BANK:
+			aEnterScreen();
 			DrawUICoinBank(g);
 			break;
 
 		case RenderObjectType::RENDER_ITEM_BACKDROP:
+			aEnterWorld();
 			DrawBackdrop(g);
 			break;
 
 		case RenderObjectType::RENDER_ITEM_DOOR_MASK:
+			aEnterWorld();
 			DrawHouseDoorTop(g);
 			break;
 
 		case RenderObjectType::RENDER_ITEM_BOTTOM_UI:
+			aEnterScreen();
 			DrawUIBottom(g);
 			break;
 
 		case RenderObjectType::RENDER_ITEM_TOP_UI:
+			aEnterWorld();
 			DrawZombieHealthBars(g);
 			DrawDamageFloatTexts(g);
+			if (mTimeStopCounter == 0)
+			{
+				DrawTouchDragHighlight(g);
+			}
+			aEnterScreen();
 			DrawUITop(g);
 			break;
 
 		case RenderObjectType::RENDER_ITEM_FOG:
+			aEnterWorld();
 			DrawFog(g);
 			break;
 
 		case RenderObjectType::RENDER_ITEM_STORM:
+			aEnterWorld();
 			mChallenge->DrawWeather(g);
 			break;
 
 		case RenderObjectType::RENDER_ITEM_SCREEN_FADE:
+			aEnterScreen();
 			DrawFadeOut(g);
 			break;
 
@@ -7085,6 +7604,7 @@ void Board::DrawGameObjects(Graphics* g)
 		}
 	}
 
+	aEnterScreen();
 }
 
 void Board::DrawZombieHealthBars(Graphics* g)
@@ -7097,12 +7617,7 @@ void Board::DrawZombieHealthBars(Graphics* g)
 
 	int aVisibleLeft = 0;
 	int aVisibleRight = mWidth;
-	if (Sexy::IsWidescreenBattleMode())
-	{
-		const Sexy::DisplayMetrics& aMetrics = Sexy::GetDisplayMetrics();
-		aVisibleLeft = static_cast<int>(std::floor(aMetrics.mViewLeft)) - mX;
-		aVisibleRight = static_cast<int>(std::ceil(aMetrics.mViewLeft + aMetrics.mViewWidth)) - mX;
-	}
+	GetVisibleWorldBoundsX(aVisibleLeft, aVisibleRight);
 
 	const Color aSavedColor = g->GetColor();
 	const Color aBorderColor(15, 20, 15, 210);
@@ -7450,12 +7965,7 @@ void Board::DrawDamageFloatTexts(Graphics* g)
 
 	int aVisibleLeft = 0;
 	int aVisibleRight = mWidth;
-	if (Sexy::IsWidescreenBattleMode())
-	{
-		const Sexy::DisplayMetrics& aMetrics = Sexy::GetDisplayMetrics();
-		aVisibleLeft = static_cast<int>(std::floor(aMetrics.mViewLeft)) - mX;
-		aVisibleRight = static_cast<int>(std::ceil(aMetrics.mViewLeft + aMetrics.mViewWidth)) - mX;
-	}
+	GetVisibleWorldBoundsX(aVisibleLeft, aVisibleRight);
 
 	// Save Graphics state on stack (zero heap allocation)
 	_Font* const aSavedFont = g->GetFont();
@@ -8587,11 +9097,6 @@ void Board::DrawUITop(Graphics* g)
 	if (mAdvice->mMessageStyle != MessageStyle::MESSAGE_STYLE_SLOT_MACHINE)
 	{
 		mAdvice->Draw(g);
-	}
-
-	if (mTimeStopCounter == 0)
-	{
-		DrawTouchDragHighlight(g);
 	}
 
 	if (mTimeStopCounter == 0 && mCursorObject->BeginDraw(g))

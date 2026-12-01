@@ -22,6 +22,7 @@
 #ifndef __BOARD_H__
 #define __BOARD_H__
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -354,6 +355,32 @@ public:
 	int32_t							mSandboxRowStagger[MAX_GRID_SIZE_Y] = {};
 	uint32_t						mSandboxLastSpawnTick[MAX_GRID_SIZE_Y] = {};
 
+	// Free-camera battle zoom (1.0x ~ 4.0x) and pan state (iOS SCENE_PLAYING)
+	float							mCamZoom = 1.0f;
+	float							mCamPanX = 0.0f;
+	float							mCamPanY = 0.0f;
+	float							mCamVelX = 0.0f;
+	float							mCamVelY = 0.0f;
+	bool							mCamPinching = false;
+	float							mCamPinchPrevMidX = 0.0f;
+	float							mCamPinchPrevMidY = 0.0f;
+	float							mCamPinchPrevDist = 0.0f;
+	uint64_t						mCamPinchLastTimeNS = 0;
+	bool							mCamSinglePanning = false;
+	bool							mCamSinglePanCandidate = false;
+	int32_t							mCamPanDownX = 0;
+	int32_t							mCamPanDownY = 0;
+	int32_t							mCamPanLastX = 0;
+	int32_t							mCamPanLastY = 0;
+	uint64_t						mCamPanLastTimeNS = 0;
+	bool							mCamResetAnimating = false;
+	float							mCamResetElapsed = 0.0f;
+	float							mCamResetStartZoom = 1.0f;
+	float							mCamResetStartPanX = 0.0f;
+	float							mCamResetStartPanY = 0.0f;
+	std::atomic<bool>				mCamSmoothResetRequested{false};
+	std::atomic<bool>				mCamImmediateResetRequested{false};
+
 public:
 	Board(LawnApp* theApp);
 	~Board() override;
@@ -371,6 +398,21 @@ public:
 	void							ProcessSandboxCommands();
 	bool							IsSandboxRowCompatible(int theRow, ZombieType theZombieType);
 	int								ResolveSandboxRow(int theRequestedRow, ZombieType theZombieType);
+	bool							CanUseFreeCamera() const;
+	bool							IsFreeCameraZoomed() const { return mCamZoom > 1.001f; }
+	void							ClampFreeCamera();
+	void							ResetFreeCameraImmediate();
+	void							StartFreeCameraReset();
+	void							RequestFreeCameraReset(bool theImmediate);
+	void							UpdateFreeCamera();
+	void							OnFreeCameraPinchBegin(float theMidX, float theMidY, float theDist);
+	void							OnFreeCameraPinchUpdate(float theMidX, float theMidY, float theDist);
+	void							OnFreeCameraPinchEnd();
+	void							OnFreeCameraTwoFingerDoubleTap();
+	void							CancelActiveTouchForPinch();
+	void							ScreenToWorld(int theScreenX, int theScreenY, int& outWorldX, int& outWorldY) const;
+	bool							IsPointInTopHUD(int theScreenX, int theScreenY) const;
+	void							GetVisibleWorldBoundsX(int& outLeft, int& outRight) const;
 	void							ClearCursor();
 	bool					AreEnemyZombiesOnScreen();
 	LawnMower*						FindLawnMowerInRow(int theRow);

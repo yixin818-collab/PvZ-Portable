@@ -440,6 +440,60 @@ NSAttributedString* MakeStoneButtonTitle(NSString* theTitle, BOOL isHighlighted,
 	return [[NSAttributedString alloc] initWithString:(theTitle ?: @"") attributes:aAttrs];
 }
 
+// Mode: 0 = disabled (muted gray), 1 = enabled 1.0x (PvZ green), 2 = enabled & zoomed (bright gold-orange)
+NSAttributedString* MakeStoneQuickButtonTitle(NSString* theTitle, BOOL isHighlighted, NSInteger theMode)
+{
+	UIFont* aFont = ResolveStoneButtonFont(12.0);
+
+	UIColor* aFillColor = nil;
+	UIColor* aStrokeColor = nil;
+	UIColor* aShadowColor = nil;
+	if (theMode == 2)
+	{
+		aFillColor = isHighlighted
+			? [UIColor colorWithRed:1.00 green:0.90 blue:0.46 alpha:1.0]
+			: [UIColor colorWithRed:1.00 green:0.78 blue:0.20 alpha:1.0];
+		aStrokeColor = [UIColor colorWithRed:0.24 green:0.10 blue:0.02 alpha:1.0];
+		aShadowColor = [UIColor colorWithRed:0.16 green:0.06 blue:0.01 alpha:0.92];
+	}
+	else if (theMode == 1)
+	{
+		aFillColor = isHighlighted
+			? [UIColor colorWithRed:0.46 green:1.00 blue:0.38 alpha:1.0]
+			: [UIColor colorWithRed:0.28 green:0.94 blue:0.30 alpha:1.0];
+		aStrokeColor = [UIColor colorWithRed:0.03 green:0.13 blue:0.03 alpha:1.0];
+		aShadowColor = [UIColor colorWithRed:0.02 green:0.08 blue:0.02 alpha:0.92];
+	}
+	else
+	{
+		aFillColor = isHighlighted
+			? [UIColor colorWithRed:0.86 green:0.88 blue:0.91 alpha:1.0]
+			: [UIColor colorWithRed:0.74 green:0.76 blue:0.80 alpha:1.0];
+		aStrokeColor = [UIColor colorWithRed:0.12 green:0.13 blue:0.16 alpha:1.0];
+		aShadowColor = [UIColor colorWithRed:0.06 green:0.07 blue:0.09 alpha:0.88];
+	}
+
+	NSShadow* aShadow = [[NSShadow alloc] init];
+	aShadow.shadowColor = aShadowColor;
+	aShadow.shadowOffset = isHighlighted ? CGSizeMake(0.0, 0.5) : CGSizeMake(0.0, 1.1);
+	aShadow.shadowBlurRadius = isHighlighted ? 0.8 : 1.1;
+
+	NSMutableParagraphStyle* aPara = [[NSMutableParagraphStyle alloc] init];
+	aPara.alignment = NSTextAlignmentCenter;
+	aPara.lineBreakMode = NSLineBreakByClipping;
+
+	NSDictionary<NSAttributedStringKey, id>* aAttrs = @{
+		NSFontAttributeName: aFont,
+		NSForegroundColorAttributeName: aFillColor,
+		NSStrokeColorAttributeName: aStrokeColor,
+		NSStrokeWidthAttributeName: @(-4.8),
+		NSShadowAttributeName: aShadow,
+		NSParagraphStyleAttributeName: aPara,
+	};
+
+	return [[NSAttributedString alloc] initWithString:(theTitle ?: @"") attributes:aAttrs];
+}
+
 } // namespace
 
 // ============================================================================
@@ -516,6 +570,9 @@ NSAttributedString* MakeStoneButtonTitle(NSString* theTitle, BOOL isHighlighted,
 @property (nonatomic, strong) UIView* pillStatusDot;
 @property (nonatomic, strong) YXStoneEntryButton* pillButton;
 
+@property (nonatomic, strong) UIView* camBtnShadowView;
+@property (nonatomic, strong) YXStoneEntryButton* camQuickButton;
+
 @property (nonatomic, strong) UIImage* stoneLeftNormal;
 @property (nonatomic, strong) UIImage* stoneMiddleNormal;
 @property (nonatomic, strong) UIImage* stoneRightNormal;
@@ -526,6 +583,9 @@ NSAttributedString* MakeStoneButtonTitle(NSString* theTitle, BOOL isHighlighted,
 @property (nonatomic, assign) BOOL usingStoneTextures;
 @property (nonatomic, assign) CGSize cachedStoneBgSize;
 @property (nonatomic, assign) CGFloat cachedStoneBgScale;
+@property (nonatomic, assign) BOOL usingCamStoneTextures;
+@property (nonatomic, assign) CGSize cachedCamBgSize;
+@property (nonatomic, assign) CGFloat cachedCamBgScale;
 @property (nonatomic, strong) NSTimer* stoneTextureRefreshTimer;
 
 @property (nonatomic, strong) UIView* backdropView;
@@ -546,6 +606,7 @@ NSAttributedString* MakeStoneButtonTitle(NSString* theTitle, BOOL isHighlighted,
 @property (nonatomic, strong) UISwitch* sharpenSwitch;
 @property (nonatomic, strong) UISwitch* zombieHealthBarsSwitch;
 @property (nonatomic, strong) UISwitch* damageNumbersSwitch;
+@property (nonatomic, strong) UISwitch* freeCameraSwitch;
 @property (nonatomic, strong) UISwitch* unlockAllSwitch;
 @property (nonatomic, strong) UISegmentedControl* speedSegment;
 @property (nonatomic, strong) UISegmentedControl* sandboxRowSegment;
@@ -563,8 +624,14 @@ NSAttributedString* MakeStoneButtonTitle(NSString* theTitle, BOOL isHighlighted,
 
 @property (nonatomic, assign) BOOL hasCachedPillLayout;
 @property (nonatomic, assign) CGRect cachedPillFrame;
+@property (nonatomic, assign) BOOL hasCachedCamLayout;
+@property (nonatomic, assign) CGRect cachedCamFrame;
 @property (nonatomic, assign) BOOL hasAppliedActiveStyle;
 @property (nonatomic, assign) BOOL lastActiveCheat;
+@property (nonatomic, assign) BOOL hasAppliedCamStyle;
+@property (nonatomic, assign) NSInteger lastCamVisualMode;
+@property (nonatomic, assign) BOOL lastShowCamButton;
+@property (nonatomic, assign) BOOL camLongPressConsumed;
 @property (nonatomic, assign) BOOL lastBattleEnabled;
 
 - (void)applyState:(const IOSModMenu::State&)state;
@@ -628,13 +695,23 @@ namespace
 		return [super hitTest:point withEvent:event];
 	}
 
-	// Collapsed: ONLY allow touches inside the YXmod entry button; everything else passes 100% through to SDL.
+	// Collapsed: ONLY allow touches inside YXmod or the battle free-camera quick button;
+	// everything else passes 100% through to SDL.
 	if (!self.pillShadowView.hidden && self.pillShadowView.alpha >= 0.01)
 	{
 		CGPoint aLocal = [self convertPoint:point toView:self.pillShadowView];
 		if ([self.pillShadowView pointInside:aLocal withEvent:event])
 		{
 			return [self.pillShadowView hitTest:aLocal withEvent:event];
+		}
+	}
+
+	if (self.camBtnShadowView != nil && !self.camBtnShadowView.hidden && self.camBtnShadowView.alpha >= 0.01)
+	{
+		CGPoint aLocal = [self convertPoint:point toView:self.camBtnShadowView];
+		if ([self.camBtnShadowView pointInside:aLocal withEvent:event])
+		{
+			return [self.camBtnShadowView hitTest:aLocal withEvent:event];
 		}
 	}
 
@@ -656,7 +733,19 @@ namespace
 	if (!self.pillShadowView.hidden && self.pillShadowView.alpha >= 0.01)
 	{
 		CGPoint aLocal = [self convertPoint:point toView:self.pillShadowView];
-		return [self.pillShadowView pointInside:aLocal withEvent:event];
+		if ([self.pillShadowView pointInside:aLocal withEvent:event])
+		{
+			return YES;
+		}
+	}
+
+	if (self.camBtnShadowView != nil && !self.camBtnShadowView.hidden && self.camBtnShadowView.alpha >= 0.01)
+	{
+		CGPoint aLocal = [self convertPoint:point toView:self.camBtnShadowView];
+		if ([self.camBtnShadowView pointInside:aLocal withEvent:event])
+		{
+			return YES;
+		}
 	}
 
 	return NO;
@@ -730,61 +819,112 @@ namespace
 
 - (void)refreshStoneButtonBackgroundIfNeededForce:(BOOL)force
 {
-	if (self.pillButton == nil)
-		return;
-
-	CGSize aSize = self.pillShadowView.bounds.size;
-	if (aSize.width < 4.0 || aSize.height < 4.0)
-		return;
-
 	CGFloat aScale = self.traitCollection.displayScale;
 	if (aScale <= 0.0)
 	{
 		aScale = 2.0;
 	}
 
-	BOOL aSizeChanged = (std::fabs(aSize.width - self.cachedStoneBgSize.width) > 0.25 ||
-		std::fabs(aSize.height - self.cachedStoneBgSize.height) > 0.25);
-	BOOL aScaleChanged = (std::fabs(aScale - self.cachedStoneBgScale) > 0.05);
-	BOOL aTextureStateChanged = (self.usingStoneTextures != self.stoneTexturesLoaded);
-
-	if (!force && !aSizeChanged && !aScaleChanged && !aTextureStateChanged)
-		return;
-
-	UIImage* aNormalBg = nil;
-	UIImage* aDownBg = nil;
-	BOOL aUsedTextures = NO;
-
-	if (self.stoneTexturesLoaded)
+	if (self.pillButton != nil)
 	{
-		aNormalBg = RenderStoneThreeSliceImage(
-			self.stoneLeftNormal,
-			self.stoneMiddleNormal,
-			self.stoneRightNormal,
-			aSize,
-			aScale);
-		aDownBg = RenderStoneThreeSliceImage(
-			self.stoneLeftDown,
-			self.stoneMiddleDown,
-			self.stoneRightDown,
-			aSize,
-			aScale);
-		aUsedTextures = (aNormalBg != nil && aDownBg != nil);
+		CGSize aSize = self.pillShadowView.bounds.size;
+		if (aSize.width >= 4.0 && aSize.height >= 4.0)
+		{
+			BOOL aSizeChanged = (std::fabs(aSize.width - self.cachedStoneBgSize.width) > 0.25 ||
+				std::fabs(aSize.height - self.cachedStoneBgSize.height) > 0.25);
+			BOOL aScaleChanged = (std::fabs(aScale - self.cachedStoneBgScale) > 0.05);
+			BOOL aTextureStateChanged = (self.usingStoneTextures != self.stoneTexturesLoaded);
+
+			if (force || aSizeChanged || aScaleChanged || aTextureStateChanged)
+			{
+				UIImage* aNormalBg = nil;
+				UIImage* aDownBg = nil;
+				BOOL aUsedTextures = NO;
+
+				if (self.stoneTexturesLoaded)
+				{
+					aNormalBg = RenderStoneThreeSliceImage(
+						self.stoneLeftNormal,
+						self.stoneMiddleNormal,
+						self.stoneRightNormal,
+						aSize,
+						aScale);
+					aDownBg = RenderStoneThreeSliceImage(
+						self.stoneLeftDown,
+						self.stoneMiddleDown,
+						self.stoneRightDown,
+						aSize,
+						aScale);
+					aUsedTextures = (aNormalBg != nil && aDownBg != nil);
+				}
+
+				if (!aUsedTextures)
+				{
+					aNormalBg = RenderStoneFallbackImage(aSize, NO, aScale);
+					aDownBg = RenderStoneFallbackImage(aSize, YES, aScale);
+				}
+
+				if (aNormalBg != nil && aDownBg != nil)
+				{
+					[self.pillButton setBackgroundImage:aNormalBg forState:UIControlStateNormal];
+					[self.pillButton setBackgroundImage:aDownBg forState:UIControlStateHighlighted];
+					self.cachedStoneBgSize = aSize;
+					self.cachedStoneBgScale = aScale;
+					self.usingStoneTextures = aUsedTextures;
+				}
+			}
+		}
 	}
 
-	if (!aUsedTextures)
+	if (self.camQuickButton != nil && self.camBtnShadowView != nil)
 	{
-		aNormalBg = RenderStoneFallbackImage(aSize, NO, aScale);
-		aDownBg = RenderStoneFallbackImage(aSize, YES, aScale);
-	}
+		CGSize aCamSize = self.camBtnShadowView.bounds.size;
+		if (aCamSize.width >= 4.0 && aCamSize.height >= 4.0)
+		{
+			BOOL aSizeChanged = (std::fabs(aCamSize.width - self.cachedCamBgSize.width) > 0.25 ||
+				std::fabs(aCamSize.height - self.cachedCamBgSize.height) > 0.25);
+			BOOL aScaleChanged = (std::fabs(aScale - self.cachedCamBgScale) > 0.05);
+			BOOL aTextureStateChanged = (self.usingCamStoneTextures != self.stoneTexturesLoaded);
 
-	if (aNormalBg != nil && aDownBg != nil)
-	{
-		[self.pillButton setBackgroundImage:aNormalBg forState:UIControlStateNormal];
-		[self.pillButton setBackgroundImage:aDownBg forState:UIControlStateHighlighted];
-		self.cachedStoneBgSize = aSize;
-		self.cachedStoneBgScale = aScale;
-		self.usingStoneTextures = aUsedTextures;
+			if (force || aSizeChanged || aScaleChanged || aTextureStateChanged)
+			{
+				UIImage* aNormalBg = nil;
+				UIImage* aDownBg = nil;
+				BOOL aUsedTextures = NO;
+
+				if (self.stoneTexturesLoaded)
+				{
+					aNormalBg = RenderStoneThreeSliceImage(
+						self.stoneLeftNormal,
+						self.stoneMiddleNormal,
+						self.stoneRightNormal,
+						aCamSize,
+						aScale);
+					aDownBg = RenderStoneThreeSliceImage(
+						self.stoneLeftDown,
+						self.stoneMiddleDown,
+						self.stoneRightDown,
+						aCamSize,
+						aScale);
+					aUsedTextures = (aNormalBg != nil && aDownBg != nil);
+				}
+
+				if (!aUsedTextures)
+				{
+					aNormalBg = RenderStoneFallbackImage(aCamSize, NO, aScale);
+					aDownBg = RenderStoneFallbackImage(aCamSize, YES, aScale);
+				}
+
+				if (aNormalBg != nil && aDownBg != nil)
+				{
+					[self.camQuickButton setBackgroundImage:aNormalBg forState:UIControlStateNormal];
+					[self.camQuickButton setBackgroundImage:aDownBg forState:UIControlStateHighlighted];
+					self.cachedCamBgSize = aCamSize;
+					self.cachedCamBgScale = aScale;
+					self.usingCamStoneTextures = aUsedTextures;
+				}
+			}
+		}
 	}
 }
 
@@ -794,6 +934,19 @@ namespace
 							   forState:UIControlStateNormal];
 	[self.pillButton setAttributedTitle:MakeStoneButtonTitle(@"YXmod", YES, hasActiveCheat)
 							   forState:UIControlStateHighlighted];
+}
+
+- (void)applyCamQuickButtonStyleForMode:(NSInteger)mode
+{
+	if (self.camQuickButton == nil || self.camBtnShadowView == nil)
+		return;
+
+	NSString* aTitle = (mode == 2) ? @"复位" : ((mode == 1) ? @"视角" : @"视角关");
+	[self.camQuickButton setAttributedTitle:MakeStoneQuickButtonTitle(aTitle, NO, mode)
+								   forState:UIControlStateNormal];
+	[self.camQuickButton setAttributedTitle:MakeStoneQuickButtonTitle(aTitle, YES, mode)
+								   forState:UIControlStateHighlighted];
+	self.camBtnShadowView.alpha = (mode == 0) ? 0.78f : 1.0f;
 }
 
 - (void)buildFloatingPill
@@ -835,7 +988,38 @@ namespace
 	self.pillButton.statusDotView = self.pillStatusDot;
 	self.pillButton.baseStatusDotCenter = CGPointMake(11.5, 14.5);
 
+	// Independent PvZ stone quick button left of YXmod (shown only during SCENE_PLAYING when collapsed)
+	self.camBtnShadowView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 56, 30)];
+	self.camBtnShadowView.backgroundColor = [UIColor clearColor];
+	self.camBtnShadowView.layer.shadowColor = [UIColor blackColor].CGColor;
+	self.camBtnShadowView.layer.shadowOpacity = 0.24f;
+	self.camBtnShadowView.layer.shadowRadius = 2.0f;
+	self.camBtnShadowView.layer.shadowOffset = CGSizeMake(0, 1);
+	self.camBtnShadowView.hidden = YES;
+	[self addSubview:self.camBtnShadowView];
+
+	self.camQuickButton = [YXStoneEntryButton buttonWithType:UIButtonTypeCustom];
+	self.camQuickButton.frame = self.camBtnShadowView.bounds;
+	self.camQuickButton.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+	self.camQuickButton.backgroundColor = [UIColor clearColor];
+	self.camQuickButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentCenter;
+	self.camQuickButton.contentVerticalAlignment = UIControlContentVerticalAlignmentCenter;
+	self.camQuickButton.baseTitleInsets = UIEdgeInsetsMake(0.0, 4.0, 1.0, 4.0);
+	self.camQuickButton.titleLabel.adjustsFontSizeToFitWidth = YES;
+	self.camQuickButton.titleLabel.minimumScaleFactor = 0.78f;
+	self.camQuickButton.titleLabel.lineBreakMode = NSLineBreakByClipping;
+	[self.camQuickButton addTarget:self action:@selector(onCamQuickButtonTapped) forControlEvents:UIControlEventTouchUpInside];
+
+	UILongPressGestureRecognizer* aCamLongPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(onCamQuickButtonLongPressed:)];
+	aCamLongPress.minimumPressDuration = 0.40;
+	aCamLongPress.cancelsTouchesInView = NO;
+	[self.camQuickButton addGestureRecognizer:aCamLongPress];
+	[self.camBtnShadowView addSubview:self.camQuickButton];
+
 	[self applyStoneButtonTitlesForActiveCheat:NO];
+	[self applyCamQuickButtonStyleForMode:1];
+	self.lastCamVisualMode = 1;
+	self.hasAppliedCamStyle = YES;
 	if (![self tryLoadStoneButtonTextures])
 	{
 		[self scheduleStoneTextureRefreshIfNeeded];
@@ -1348,6 +1532,7 @@ namespace
 	UIView* aSharpenRow = [self makeSwitchRowWithTitle:@"画面锐化" action:@selector(onSharpenChanged:) outSwitch:&_sharpenSwitch];
 	UIView* aZombieHealthBarsRow = [self makeSwitchRowWithTitle:@"僵尸血条" action:@selector(onZombieHealthBarsChanged:) outSwitch:&_zombieHealthBarsSwitch];
 	UIView* aDamageNumbersRow = [self makeSwitchRowWithTitle:@"伤害飘字" action:@selector(onDamageNumbersChanged:) outSwitch:&_damageNumbersSwitch];
+	UIView* aFreeCameraRow = [self makeSwitchRowWithTitle:@"自由视角缩放 (1x~4x)" action:@selector(onFreeCameraChanged:) outSwitch:&_freeCameraSwitch];
 	UIView* aUnlockAllRow = [self makeSwitchRowWithTitle:@"解锁全部模式" action:@selector(onUnlockAllChanged:) outSwitch:&_unlockAllSwitch];
 	self.unlockAllSaveButton = [self makeCapsuleButtonWithTitle:@"一键全解锁存档"
 														   tint:[UIColor colorWithRed:0.98 green:0.72 blue:0.18 alpha:1.0]
@@ -1358,6 +1543,7 @@ namespace
 																		aSharpenRow,
 																		aZombieHealthBarsRow,
 																		aDamageNumbersRow,
+																		aFreeCameraRow,
 																		aUnlockAllRow,
 																		[self makeActionRowWithButtons:@[self.unlockAllSaveButton]]
 																	]]];
@@ -1458,9 +1644,45 @@ namespace
 			self.pillShadowView.frame = aTargetFrame;
 			self.pillButton.baseStatusDotCenter = CGPointMake(11.5, aTargetFrame.size.height * 0.5 - 0.5);
 		}
+
+		// Position the free-camera stone quick button 6pt to the left of YXmod with identical height & Y
+		const CGFloat aCamW = 56.0f;
+		const CGFloat aCamH = aTargetFrame.size.height;
+		const CGFloat aCamX = MAX(aSafe.left + 8.0, aTargetFrame.origin.x - aCamW - 6.0);
+		const CGFloat aCamY = aTargetFrame.origin.y;
+		CGRect aCamTargetFrame = CGRectMake(std::round(aCamX), std::round(aCamY), std::round(aCamW), std::round(aCamH));
+		if (self.camBtnShadowView != nil &&
+			(!self.hasCachedCamLayout ||
+			 std::fabs(aCamTargetFrame.origin.x - self.cachedCamFrame.origin.x) > 0.5 ||
+			 std::fabs(aCamTargetFrame.origin.y - self.cachedCamFrame.origin.y) > 0.5 ||
+			 std::fabs(aCamTargetFrame.size.width - self.cachedCamFrame.size.width) > 0.5 ||
+			 std::fabs(aCamTargetFrame.size.height - self.cachedCamFrame.size.height) > 0.5))
+		{
+			self.cachedCamFrame = aCamTargetFrame;
+			self.hasCachedCamLayout = YES;
+			self.camBtnShadowView.frame = aCamTargetFrame;
+		}
 	}
 
 	[self refreshStoneButtonBackgroundIfNeededForce:NO];
+
+	self.lastShowCamButton = state.mShowFreeCameraButton ? YES : NO;
+	if (self.camBtnShadowView != nil)
+	{
+		BOOL aShouldShowCam = (state.mShowFreeCameraButton && !self.expanded);
+		if (self.camBtnShadowView.hidden == aShouldShowCam)
+		{
+			self.camBtnShadowView.hidden = !aShouldShowCam;
+		}
+	}
+
+	NSInteger aCamMode = !state.mEnableFreeCamera ? 0 : (state.mIsCameraZoomed ? 2 : 1);
+	if (!self.hasAppliedCamStyle || self.lastCamVisualMode != aCamMode)
+	{
+		self.hasAppliedCamStyle = YES;
+		self.lastCamVisualMode = aCamMode;
+		[self applyCamQuickButtonStyleForMode:aCamMode];
+	}
 
 	if (!self.hasAppliedActiveStyle || self.lastActiveCheat != state.mHasActiveCheat)
 	{
@@ -1485,6 +1707,7 @@ namespace
 	if (self.sharpenSwitch.isOn != state.mSharpen) [self.sharpenSwitch setOn:state.mSharpen animated:NO];
 	if (self.zombieHealthBarsSwitch.isOn != state.mShowZombieHealthBars) [self.zombieHealthBarsSwitch setOn:state.mShowZombieHealthBars animated:NO];
 	if (self.damageNumbersSwitch.isOn != state.mShowDamageNumbers) [self.damageNumbersSwitch setOn:state.mShowDamageNumbers animated:NO];
+	if (self.freeCameraSwitch.isOn != state.mEnableFreeCamera) [self.freeCameraSwitch setOn:state.mEnableFreeCamera animated:NO];
 	if (self.unlockAllSwitch.isOn != state.mUnlockAll) [self.unlockAllSwitch setOn:state.mUnlockAll animated:NO];
 
 	NSInteger aTargetSpeedIdx = SpeedToSegmentIndex(state.mSpeedMultiplier);
@@ -1520,6 +1743,10 @@ namespace
 		return;
 
 	self.expanded = expanded;
+	if (self.camBtnShadowView != nil)
+	{
+		self.camBtnShadowView.hidden = (expanded || !self.lastShowCamButton);
+	}
 	if (notify && gExpandedCallback)
 	{
 		gExpandedCallback(expanded == YES);
@@ -1693,6 +1920,59 @@ namespace
 - (void)onDamageNumbersChanged:(UISwitch*)sender
 {
 	[self dispatchAction:IOSModMenu::ActionId::SET_SHOW_DAMAGE_NUMBERS intVal:(sender.isOn ? 1 : 0) floatVal:0.0f];
+}
+
+- (void)onFreeCameraChanged:(UISwitch*)sender
+{
+	[self dispatchAction:IOSModMenu::ActionId::SET_ENABLE_FREE_CAMERA intVal:(sender.isOn ? 1 : 0) floatVal:0.0f];
+}
+
+- (void)onCamQuickButtonTapped
+{
+	if (self.camLongPressConsumed)
+	{
+		self.camLongPressConsumed = NO;
+		return;
+	}
+
+	if (self.lastCamVisualMode == 2)
+	{
+		[self dispatchAction:IOSModMenu::ActionId::RESET_FREE_CAMERA intVal:1 floatVal:0.0f];
+	}
+	else if (self.lastCamVisualMode == 1)
+	{
+		[self dispatchAction:IOSModMenu::ActionId::SET_ENABLE_FREE_CAMERA intVal:0 floatVal:0.0f];
+	}
+	else
+	{
+		[self dispatchAction:IOSModMenu::ActionId::SET_ENABLE_FREE_CAMERA intVal:1 floatVal:0.0f];
+	}
+}
+
+- (void)onCamQuickButtonLongPressed:(UILongPressGestureRecognizer*)recognizer
+{
+	if (recognizer.state == UIGestureRecognizerStateBegan)
+	{
+		if (self.lastCamVisualMode == 2)
+		{
+			self.camLongPressConsumed = YES;
+			self.camQuickButton.highlighted = NO;
+			[self dispatchAction:IOSModMenu::ActionId::RESET_AND_DISABLE_FREE_CAMERA intVal:1 floatVal:0.0f];
+		}
+	}
+	else if (recognizer.state == UIGestureRecognizerStateEnded ||
+			 recognizer.state == UIGestureRecognizerStateCancelled ||
+			 recognizer.state == UIGestureRecognizerStateFailed)
+	{
+		__weak YXModOverlayView* aWeakSelf = self;
+		dispatch_async(dispatch_get_main_queue(), ^{
+			YXModOverlayView* aStrongSelf = aWeakSelf;
+			if (aStrongSelf != nil)
+			{
+				aStrongSelf.camLongPressConsumed = NO;
+			}
+		});
+	}
 }
 
 - (void)onUnlockAllChanged:(UISwitch*)sender

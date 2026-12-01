@@ -194,7 +194,7 @@ static void RemapWindowEventCoords(SexyAppBase* theApp, float theWinX, float the
 }
 
 #if PVZP_TARGET_IOS
-static void RemapFingerEventCoords(SexyAppBase* theApp, float theNormX, float theNormY, int& theOutX, int& theOutY)
+static void RemapFingerEventCoordsF(SexyAppBase* theApp, float theNormX, float theNormY, float& theOutX, float& theOutY)
 {
 	int aWinW = 0;
 	int aWinH = 0;
@@ -211,7 +211,26 @@ static void RemapFingerEventCoords(SexyAppBase* theApp, float theNormX, float th
 
 	const float aWinX = theNormX * static_cast<float>(std::max(aWinW, 1));
 	const float aWinY = theNormY * static_cast<float>(std::max(aWinH, 1));
-	RemapWindowEventCoords(theApp, aWinX, aWinY, theOutX, theOutY);
+	if (Sexy::IsImmersiveFullscreenEnabled())
+	{
+		Sexy::WindowPointToLogical(aWinX, aWinY, theOutX, theOutY);
+		return;
+	}
+
+	int aIntX = static_cast<int>(aWinX);
+	int aIntY = static_cast<int>(aWinY);
+	theApp->mWidgetManager->RemapMouse(aIntX, aIntY);
+	theOutX = static_cast<float>(aIntX);
+	theOutY = static_cast<float>(aIntY);
+}
+
+static void RemapFingerEventCoords(SexyAppBase* theApp, float theNormX, float theNormY, int& theOutX, int& theOutY)
+{
+	float aLogX = 0.0f;
+	float aLogY = 0.0f;
+	RemapFingerEventCoordsF(theApp, theNormX, theNormY, aLogX, aLogY);
+	theOutX = static_cast<int>(std::lround(aLogX));
+	theOutY = static_cast<int>(std::lround(aLogY));
 }
 #endif
 
@@ -243,6 +262,34 @@ namespace
 	SDL_FingerID gActiveFingerId = 0;
 	int gLastActiveFingerX = 0;
 	int gLastActiveFingerY = 0;
+	float gPrimaryFingerX = 0.0f;
+	float gPrimaryFingerY = 0.0f;
+
+	bool gHasSecondaryFinger = false;
+	SDL_FingerID gSecondaryFingerId = 0;
+	float gSecondaryFingerX = 0.0f;
+	float gSecondaryFingerY = 0.0f;
+
+	bool gTwoFingerPinchActive = false;
+	bool gSuppressSingleUntilAllUp = false;
+	uint64_t gTwoFingerStartTimeNS = 0;
+	float gTwoFingerStartX0 = 0.0f;
+	float gTwoFingerStartY0 = 0.0f;
+	float gTwoFingerStartX1 = 0.0f;
+	float gTwoFingerStartY1 = 0.0f;
+	float gTwoFingerMaxMove = 0.0f;
+	bool gCurrentGestureWasTwoFingerTap = false;
+	bool gHasPrevTwoFingerTap = false;
+	uint64_t gPrevTwoFingerTapTimeNS = 0;
+
+	void ComputeTwoFingerPinchMetrics(float& outMidX, float& outMidY, float& outDist)
+	{
+		outMidX = (gPrimaryFingerX + gSecondaryFingerX) * 0.5f;
+		outMidY = (gPrimaryFingerY + gSecondaryFingerY) * 0.5f;
+		const float aDx = gSecondaryFingerX - gPrimaryFingerX;
+		const float aDy = gSecondaryFingerY - gPrimaryFingerY;
+		outDist = std::hypot(aDx, aDy);
+	}
 #endif
 
 	bool CanFlushDeferredPointerEvents(SexyAppBase* theApp)
@@ -795,11 +842,20 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 			case SDL_EVENT_WILL_ENTER_BACKGROUND:
 				mMinimized = true;
 #if PVZP_TARGET_IOS
-				if (gHasActiveFinger)
+				if (gTwoFingerPinchActive)
 				{
-					gHasActiveFinger = false;
+					gTwoFingerPinchActive = false;
+					OnTouchPinchEnd();
+				}
+				if (gHasActiveFinger && !gSuppressSingleUntilAllUp)
+				{
 					EnqueueOrDispatchPointerEvent(this, QueuedPointerEvent{ QueuedPointerKind::UP, gLastActiveFingerX, gLastActiveFingerY, 1, true });
 				}
+				gHasActiveFinger = false;
+				gHasSecondaryFinger = false;
+				gSuppressSingleUntilAllUp = false;
+				gCurrentGestureWasTwoFingerTap = false;
+				gHasPrevTwoFingerTap = false;
 #endif
 				RehupFocus();
 				break;
@@ -833,10 +889,22 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 			case SDL_EVENT_WINDOW_FOCUS_LOST:
 				mActive = event.type == SDL_EVENT_WINDOW_FOCUS_GAINED;
 #if PVZP_TARGET_IOS
-				if (!mActive && gHasActiveFinger)
+				if (!mActive)
 				{
+					if (gTwoFingerPinchActive)
+					{
+						gTwoFingerPinchActive = false;
+						OnTouchPinchEnd();
+					}
+					if (gHasActiveFinger && !gSuppressSingleUntilAllUp)
+					{
+						EnqueueOrDispatchPointerEvent(this, QueuedPointerEvent{ QueuedPointerKind::UP, gLastActiveFingerX, gLastActiveFingerY, 1, true });
+					}
 					gHasActiveFinger = false;
-					EnqueueOrDispatchPointerEvent(this, QueuedPointerEvent{ QueuedPointerKind::UP, gLastActiveFingerX, gLastActiveFingerY, 1, true });
+					gHasSecondaryFinger = false;
+					gSuppressSingleUntilAllUp = false;
+					gCurrentGestureWasTwoFingerTap = false;
+					gHasPrevTwoFingerTap = false;
 				}
 #endif
 				RehupFocus();
@@ -872,50 +940,194 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 #if PVZP_TARGET_IOS
 			case SDL_EVENT_FINGER_DOWN:
 			{
-				if (gHasActiveFinger)
-					break; // Ignore secondary/palm touches while primary finger is active
+				float fx = 0.0f, fy = 0.0f;
+				RemapFingerEventCoordsF(this, event.tfinger.x, event.tfinger.y, fx, fy);
+				const int x = static_cast<int>(std::lround(fx));
+				const int y = static_cast<int>(std::lround(fy));
 
-				int x = 0, y = 0;
-				RemapFingerEventCoords(this, event.tfinger.x, event.tfinger.y, x, y);
-				gHasActiveFinger = true;
-				gActiveFingerId = event.tfinger.fingerID;
-				gLastActiveFingerX = x;
-				gLastActiveFingerY = y;
+				if (!gHasActiveFinger)
+				{
+					gHasActiveFinger = true;
+					gActiveFingerId = event.tfinger.fingerID;
+					gPrimaryFingerX = fx;
+					gPrimaryFingerY = fy;
+					gLastActiveFingerX = x;
+					gLastActiveFingerY = y;
 
-				aShouldYieldForLogicTick = EnqueueOrDispatchPointerEvent(
-					this, QueuedPointerEvent{ QueuedPointerKind::DOWN, x, y, 1, true });
+					if (!gSuppressSingleUntilAllUp)
+					{
+						aShouldYieldForLogicTick = EnqueueOrDispatchPointerEvent(
+							this, QueuedPointerEvent{ QueuedPointerKind::DOWN, x, y, 1, true });
+					}
+				}
+				else if (!gHasSecondaryFinger && event.tfinger.fingerID != gActiveFingerId)
+				{
+					if (!CanHandleFreeCameraPinch())
+						break; // Ignore secondary/palm touches outside free-camera battle mode
+
+					gHasSecondaryFinger = true;
+					gSecondaryFingerId = event.tfinger.fingerID;
+					gSecondaryFingerX = fx;
+					gSecondaryFingerY = fy;
+
+					// Anti-misclick: immediately cancel any pending single-finger lawn touch/drag
+					gPendingPointerEvents.clear();
+					gHoldUntilNextLogicTick = false;
+					if (!gSuppressSingleUntilAllUp)
+					{
+						OnCancelActiveSingleTouch();
+						if (mWidgetManager != nullptr)
+						{
+							mWidgetManager->mDownButtons = 0;
+							mWidgetManager->mLastDownWidget = nullptr;
+						}
+					}
+
+					gTwoFingerPinchActive = true;
+					gSuppressSingleUntilAllUp = true;
+					gTwoFingerStartTimeNS = SDL_GetTicksNS();
+					gTwoFingerStartX0 = gPrimaryFingerX;
+					gTwoFingerStartY0 = gPrimaryFingerY;
+					gTwoFingerStartX1 = gSecondaryFingerX;
+					gTwoFingerStartY1 = gSecondaryFingerY;
+					gTwoFingerMaxMove = 0.0f;
+					gCurrentGestureWasTwoFingerTap = false;
+
+					float aMidX = 0.0f, aMidY = 0.0f, aDist = 0.0f;
+					ComputeTwoFingerPinchMetrics(aMidX, aMidY, aDist);
+					OnTouchPinchBegin(aMidX, aMidY, aDist);
+				}
 				break;
 			}
 
 			case SDL_EVENT_FINGER_MOTION:
 			{
-				if (!gHasActiveFinger || event.tfinger.fingerID != gActiveFingerId)
+				const bool aIsPrimary = gHasActiveFinger && (event.tfinger.fingerID == gActiveFingerId);
+				const bool aIsSecondary = gHasSecondaryFinger && (event.tfinger.fingerID == gSecondaryFingerId);
+				if (!aIsPrimary && !aIsSecondary)
 					break;
 
-				int x = 0, y = 0;
-				RemapFingerEventCoords(this, event.tfinger.x, event.tfinger.y, x, y);
-				gLastActiveFingerX = x;
-				gLastActiveFingerY = y;
+				float fx = 0.0f, fy = 0.0f;
+				RemapFingerEventCoordsF(this, event.tfinger.x, event.tfinger.y, fx, fy);
+
+				if (aIsPrimary)
+				{
+					gPrimaryFingerX = fx;
+					gPrimaryFingerY = fy;
+					gLastActiveFingerX = static_cast<int>(std::lround(fx));
+					gLastActiveFingerY = static_cast<int>(std::lround(fy));
+				}
+				else
+				{
+					gSecondaryFingerX = fx;
+					gSecondaryFingerY = fy;
+				}
+
+				if (gTwoFingerPinchActive)
+				{
+					const float aMove0 = std::hypot(gPrimaryFingerX - gTwoFingerStartX0, gPrimaryFingerY - gTwoFingerStartY0);
+					const float aMove1 = std::hypot(gSecondaryFingerX - gTwoFingerStartX1, gSecondaryFingerY - gTwoFingerStartY1);
+					gTwoFingerMaxMove = std::max(gTwoFingerMaxMove, std::max(aMove0, aMove1));
+
+					float aMidX = 0.0f, aMidY = 0.0f, aDist = 0.0f;
+					ComputeTwoFingerPinchMetrics(aMidX, aMidY, aDist);
+					OnTouchPinchUpdate(aMidX, aMidY, aDist);
+					break;
+				}
+
+				if (gSuppressSingleUntilAllUp || !aIsPrimary)
+					break;
 
 				aShouldYieldForLogicTick = EnqueueOrDispatchPointerEvent(
-					this, QueuedPointerEvent{ QueuedPointerKind::MOVE, x, y, 1, true });
+					this, QueuedPointerEvent{ QueuedPointerKind::MOVE, gLastActiveFingerX, gLastActiveFingerY, 1, true });
 				break;
 			}
 
 			case SDL_EVENT_FINGER_UP:
 			case SDL_EVENT_FINGER_CANCELED:
 			{
-				if (!gHasActiveFinger || event.tfinger.fingerID != gActiveFingerId)
+				const bool aIsPrimary = gHasActiveFinger && (event.tfinger.fingerID == gActiveFingerId);
+				const bool aIsSecondary = gHasSecondaryFinger && (event.tfinger.fingerID == gSecondaryFingerId);
+				if (!aIsPrimary && !aIsSecondary)
 					break;
 
-				int x = 0, y = 0;
-				RemapFingerEventCoords(this, event.tfinger.x, event.tfinger.y, x, y);
-				gHasActiveFinger = false;
-				gLastActiveFingerX = x;
-				gLastActiveFingerY = y;
+				float fx = 0.0f, fy = 0.0f;
+				RemapFingerEventCoordsF(this, event.tfinger.x, event.tfinger.y, fx, fy);
+				const int x = static_cast<int>(std::lround(fx));
+				const int y = static_cast<int>(std::lround(fy));
 
-				aShouldYieldForLogicTick = EnqueueOrDispatchPointerEvent(
-					this, QueuedPointerEvent{ QueuedPointerKind::UP, x, y, 1, true });
+				if (gTwoFingerPinchActive)
+				{
+					const uint64_t aNowNS = SDL_GetTicksNS();
+					if (event.type == SDL_EVENT_FINGER_UP &&
+						aNowNS >= gTwoFingerStartTimeNS &&
+						(aNowNS - gTwoFingerStartTimeNS) <= 260000000ULL &&
+						gTwoFingerMaxMove <= 14.0f)
+					{
+						gCurrentGestureWasTwoFingerTap = true;
+					}
+
+					gTwoFingerPinchActive = false;
+					OnTouchPinchEnd();
+
+					if (aIsPrimary)
+					{
+						// Promote remaining secondary finger to primary slot while keeping single-touch suppressed
+						gActiveFingerId = gSecondaryFingerId;
+						gPrimaryFingerX = gSecondaryFingerX;
+						gPrimaryFingerY = gSecondaryFingerY;
+						gHasSecondaryFinger = false;
+					}
+					else
+					{
+						gHasSecondaryFinger = false;
+					}
+					break;
+				}
+
+				if (aIsPrimary)
+				{
+					gHasActiveFinger = false;
+					gLastActiveFingerX = x;
+					gLastActiveFingerY = y;
+				}
+				else
+				{
+					gHasSecondaryFinger = false;
+				}
+
+				if (!gHasActiveFinger && !gHasSecondaryFinger)
+				{
+					if (gSuppressSingleUntilAllUp)
+					{
+						const uint64_t aNowNS = SDL_GetTicksNS();
+						if (gCurrentGestureWasTwoFingerTap && event.type == SDL_EVENT_FINGER_UP)
+						{
+							if (gHasPrevTwoFingerTap &&
+								aNowNS >= gPrevTwoFingerTapTimeNS &&
+								(aNowNS - gPrevTwoFingerTapTimeNS) <= 300000000ULL)
+							{
+								gHasPrevTwoFingerTap = false;
+								OnTouchTwoFingerDoubleTap();
+							}
+							else
+							{
+								gHasPrevTwoFingerTap = true;
+								gPrevTwoFingerTapTimeNS = aNowNS;
+							}
+						}
+						else
+						{
+							gHasPrevTwoFingerTap = false;
+						}
+						gSuppressSingleUntilAllUp = false;
+						gCurrentGestureWasTwoFingerTap = false;
+						break;
+					}
+
+					aShouldYieldForLogicTick = EnqueueOrDispatchPointerEvent(
+						this, QueuedPointerEvent{ QueuedPointerKind::UP, x, y, 1, true });
+				}
 				break;
 			}
 #endif

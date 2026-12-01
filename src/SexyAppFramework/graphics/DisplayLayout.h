@@ -134,6 +134,9 @@ void LogicalToWindowPoint(float theLogicalX, float theLogicalY, float& theWinX, 
 void GetBoardPanBounds(int& theMinBoardX, int& theMaxBoardX);
 int ClampBoardPanX(int theBoardX);
 
+// Top-bar SeedBank scale budget accounting for right-side Menu + YXmod + FreeCamera quick button
+float GetSeedBankScale(int theNumPackets, bool theHasShovel = true);
+
 } // namespace Sexy
 
 #endif // __DISPLAYLAYOUT_H__

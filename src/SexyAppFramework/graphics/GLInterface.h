@@ -244,6 +244,8 @@ public:
 public:
 	void					PushTransform(const SexyMatrix3 &theTransform, bool concatenate = true);
 	void					PopTransform();
+	void					PushWorldCamera(float theZoom, float thePanX, float thePanY);
+	void					PopWorldCamera();
 
 	bool					PreDraw();
 	void					Flush();

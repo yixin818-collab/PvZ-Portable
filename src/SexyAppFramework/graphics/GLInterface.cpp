@@ -1618,6 +1618,47 @@ void GLInterface::RestoreSceneGLState()
 	gAppliedTextureValid = false;
 }
 
+void GLInterface::PushWorldCamera(float theZoom, float thePanX, float thePanY)
+{
+	if (gProgram == 0)
+		return;
+
+	GfxFlush();
+
+	const DisplayMetrics& aMetrics = GetDisplayMetrics();
+	const float aZoom = std::max(theZoom, 0.01f);
+	const float aLeft = (aMetrics.mViewLeft - thePanX) / aZoom;
+	const float aRight = (aMetrics.mViewLeft + aMetrics.mViewWidth - thePanX) / aZoom;
+	const float aTop = (0.0f - thePanY) / aZoom;
+	const float aBottom = (aMetrics.mViewHeight - thePanY) / aZoom;
+
+	glUseProgram(gProgram);
+	float ortho[16];
+	MakeOrthoMatrix(aLeft, aRight, aBottom, aTop, -10.0f, 10.0f, ortho);
+	glUniformMatrix4fv(gUfViewProjMtx, 1, GL_FALSE, ortho);
+}
+
+void GLInterface::PopWorldCamera()
+{
+	if (gProgram == 0)
+		return;
+
+	GfxFlush();
+
+	const DisplayMetrics& aMetrics = GetDisplayMetrics();
+	glUseProgram(gProgram);
+	float ortho[16];
+	MakeOrthoMatrix(
+		aMetrics.mViewLeft,
+		aMetrics.mViewLeft + aMetrics.mViewWidth,
+		aMetrics.mViewHeight,
+		0.0f,
+		-10.0f,
+		10.0f,
+		ortho);
+	glUniformMatrix4fv(gUfViewProjMtx, 1, GL_FALSE, ortho);
+}
+
 void GLInterface::PresentOffscreenFrame()
 {
 	const DisplayMetrics& aMetrics = GetDisplayMetrics();

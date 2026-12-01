@@ -39,6 +39,7 @@ namespace ModMenuConfig
 	extern bool gPauseNaturalSpawning;
 	extern bool gShowZombieHealthBars;
 	extern bool gShowDamageNumbers;
+	extern bool gEnableFreeCamera;
 	extern bool gUnlockAllModes;
 
 	// Lightweight INI persistence in the app writable user directory (modmenu.ini)

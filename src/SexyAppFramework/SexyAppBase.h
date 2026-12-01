@@ -446,6 +446,12 @@ public:
 	virtual bool			WantsWidescreenMode() const { return false; }
 	virtual int				GetWidescreenBackdropWidth() const { return 1400; }
 	virtual int				GetWidescreenBackdropLeft() const { return -220; }
+	virtual bool			CanHandleFreeCameraPinch() const { return false; }
+	virtual void			OnTouchPinchBegin(float /*theMidX*/, float /*theMidY*/, float /*theDist*/) {}
+	virtual void			OnTouchPinchUpdate(float /*theMidX*/, float /*theMidY*/, float /*theDist*/) {}
+	virtual void			OnTouchPinchEnd() {}
+	virtual void			OnTouchTwoFingerDoubleTap() {}
+	virtual void			OnCancelActiveSingleTouch() {}
 
 	// Public methods
 	virtual void			BeginPopup();
