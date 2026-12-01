@@ -256,6 +256,7 @@ public:
 	void							DisposeBoard();
 	int								CountSunBeingCollected();
 	void							DrawGameObjects(Graphics* g);
+	void							DrawZombieHealthBars(Graphics* g);
 	void							ClearCursor();
 	bool					AreEnemyZombiesOnScreen();
 	LawnMower*						FindLawnMowerInRow(int theRow);

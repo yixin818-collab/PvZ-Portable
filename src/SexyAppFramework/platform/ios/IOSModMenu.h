@@ -44,6 +44,7 @@ enum class ActionId
 	INSTANT_WIN,
 	SET_HAPTICS,
 	SET_SHARPEN,
+	SET_SHOW_ZOMBIE_HEALTH_BARS,
 	SET_UNLOCK_ALL
 };
 
@@ -67,6 +68,7 @@ struct State
 	bool mFreezeZombies = false;
 	bool mHaptics = true;
 	bool mSharpen = true;
+	bool mShowZombieHealthBars = true;
 	bool mUnlockAll = false;
 	float mSpeedMultiplier = 1.0f;
 };

@@ -6849,6 +6849,7 @@ void Board::DrawGameObjects(Graphics* g)
 			break;
 
 		case RenderObjectType::RENDER_ITEM_TOP_UI:
+			DrawZombieHealthBars(g);
 			DrawUITop(g);
 			break;
 
@@ -6870,6 +6871,160 @@ void Board::DrawGameObjects(Graphics* g)
 		}
 	}
 
+}
+
+void Board::DrawZombieHealthBars(Graphics* g)
+{
+	if (!ModMenuConfig::gShowZombieHealthBars)
+		return;
+
+	if (mApp == nullptr || mApp->mGameScene != GameScenes::SCENE_PLAYING)
+		return;
+
+	int aVisibleLeft = 0;
+	int aVisibleRight = mWidth;
+	if (Sexy::IsWidescreenBattleMode())
+	{
+		const Sexy::DisplayMetrics& aMetrics = Sexy::GetDisplayMetrics();
+		aVisibleLeft = static_cast<int>(std::floor(aMetrics.mViewLeft)) - mX;
+		aVisibleRight = static_cast<int>(std::ceil(aMetrics.mViewLeft + aMetrics.mViewWidth)) - mX;
+	}
+
+	const Color aSavedColor = g->GetColor();
+	const Color aBorderColor(15, 20, 15, 210);
+	const Color aBgColor(0, 0, 0, 150);
+	const Color aHighlightColor(255, 255, 255, 70);
+	const Color aArmorColor(110, 200, 255, 245);
+
+	for (Zombie* aZombie : mZombies)
+	{
+		if (aZombie == nullptr || aZombie->mDead || aZombie->IsDeadOrDying())
+			continue;
+
+		if (aZombie->mBodyHealth <= 0 || aZombie->mBodyMaxHealth <= 0)
+			continue;
+
+		if (aZombie->mFromWave == Zombie::ZOMBIE_WAVE_CUTSCENE || aZombie->mFromWave == Zombie::ZOMBIE_WAVE_UI)
+			continue;
+
+		switch (aZombie->mZombiePhase)
+		{
+		case ZombiePhase::PHASE_DIGGER_TUNNELING:
+		case ZombiePhase::PHASE_DIGGER_RISING:
+		case ZombiePhase::PHASE_DIGGER_TUNNELING_PAUSE_WITHOUT_AXE:
+		case ZombiePhase::PHASE_DIGGER_RISE_WITHOUT_AXE:
+		case ZombiePhase::PHASE_DIGGER_CUTSCENE:
+		case ZombiePhase::PHASE_SNORKEL_INTO_POOL:
+		case ZombiePhase::PHASE_SNORKEL_WALKING_IN_POOL:
+		case ZombiePhase::PHASE_SNORKEL_DOWN_FROM_EAT:
+		case ZombiePhase::PHASE_RISING_FROM_GRAVE:
+		case ZombiePhase::PHASE_DANCER_RISING:
+		case ZombiePhase::PHASE_BUNGEE_CUTSCENE:
+		case ZombiePhase::PHASE_BOSS_ENTER:
+			continue;
+		default:
+			break;
+		}
+
+		const Rect aRect = aZombie->GetZombieRect();
+		if (aRect.mWidth <= 0 || aRect.mHeight <= 0)
+			continue;
+
+		if (aRect.mX + aRect.mWidth < aVisibleLeft || aRect.mX > aVisibleRight)
+			continue;
+
+		if (aZombie->mZombieType == ZombieType::ZOMBIE_BUNGEE && aRect.mY < 0)
+			continue;
+
+		if (aRect.mY + aRect.mHeight <= 0)
+			continue;
+
+		int aBarW = 36;
+		int aBarH = 4;
+		if (aZombie->mZombieType == ZombieType::ZOMBIE_BOSS)
+		{
+			aBarW = 80;
+			aBarH = 6;
+		}
+		else if (aZombie->mZombieType == ZombieType::ZOMBIE_GARGANTUAR ||
+			aZombie->mZombieType == ZombieType::ZOMBIE_REDEYE_GARGANTUAR ||
+			aZombie->mZombieType == ZombieType::ZOMBIE_ZAMBONI ||
+			aZombie->mZombieType == ZombieType::ZOMBIE_CATAPULT)
+		{
+			aBarW = 48;
+			aBarH = 5;
+		}
+
+		const int aBarX = aRect.mX + (aRect.mWidth - aBarW) / 2;
+		const int aBarY = aRect.mY - 6;
+
+		const float aBodyRatio = std::clamp(
+			static_cast<float>(aZombie->mBodyHealth) / static_cast<float>(aZombie->mBodyMaxHealth),
+			0.0f, 1.0f);
+		int aFillW = static_cast<int>(std::round(static_cast<float>(aBarW) * aBodyRatio));
+		if (aZombie->mBodyHealth > 0 && aFillW < 1)
+			aFillW = 1;
+		aFillW = std::min(aFillW, aBarW);
+
+		Color aFillColor;
+		if (aZombie->mMindControlled)
+		{
+			aFillColor = Color(186, 104, 200, 240);
+		}
+		else if (aBodyRatio > 0.6f)
+		{
+			aFillColor = Color(76, 217, 100, 240);
+		}
+		else if (aBodyRatio > 0.3f)
+		{
+			aFillColor = Color(255, 204, 0, 240);
+		}
+		else
+		{
+			aFillColor = Color(255, 59, 48, 240);
+		}
+
+		g->SetColor(aBorderColor);
+		g->FillRect(aBarX - 1, aBarY - 1, aBarW + 2, aBarH + 2);
+		g->SetColor(aBgColor);
+		g->FillRect(aBarX, aBarY, aBarW, aBarH);
+
+		if (aFillW > 0)
+		{
+			g->SetColor(aFillColor);
+			g->FillRect(aBarX, aBarY, aFillW, aBarH);
+			g->SetColor(aHighlightColor);
+			g->FillRect(aBarX, aBarY, aFillW, 1);
+		}
+
+		if (aZombie->mHelmHealth > 0 || aZombie->mShieldHealth > 0)
+		{
+			const int aArmorHealth = std::max(0, aZombie->mHelmHealth) + std::max(0, aZombie->mShieldHealth);
+			const int aArmorMaxHealth = std::max(0, aZombie->mHelmMaxHealth) + std::max(0, aZombie->mShieldMaxHealth);
+			if (aArmorHealth > 0 && aArmorMaxHealth > 0)
+			{
+				const float aArmorRatio = std::clamp(
+					static_cast<float>(aArmorHealth) / static_cast<float>(aArmorMaxHealth),
+					0.0f, 1.0f);
+				int aArmorFillW = static_cast<int>(std::round(static_cast<float>(aBarW) * aArmorRatio));
+				if (aArmorFillW < 1)
+					aArmorFillW = 1;
+				aArmorFillW = std::min(aArmorFillW, aBarW);
+
+				constexpr int aArmorH = 2;
+				const int aArmorY = aBarY - 1 - aArmorH;
+
+				g->SetColor(aBorderColor);
+				g->FillRect(aBarX - 1, aArmorY - 1, aBarW + 2, aArmorH + 1);
+				g->SetColor(aBgColor);
+				g->FillRect(aBarX, aArmorY, aBarW, aArmorH);
+				g->SetColor(aArmorColor);
+				g->FillRect(aBarX, aArmorY, aArmorFillW, aArmorH);
+			}
+		}
+	}
+
+	g->SetColor(aSavedColor);
 }
 
 bool Board::HasProgressMeter()

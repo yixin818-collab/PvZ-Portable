@@ -53,6 +53,7 @@ namespace ModMenuConfig
 	bool gFreeOverlapPlanting = false;
 	bool gFastAttack = false;
 	bool gFreezeZombies = false;
+	bool gShowZombieHealthBars = true;
 	bool gUnlockAllModes = false;
 
 	static std::string GetConfigFilePath()
@@ -96,6 +97,8 @@ namespace ModMenuConfig
 				gHapticsEnabled = ParseBoolValue(aVal, gHapticsEnabled);
 			else if (aKey == "sharpen")
 				Sexy::gEnableSharpening = ParseBoolValue(aVal, Sexy::gEnableSharpening);
+			else if (aKey == "zombie_health_bars")
+				gShowZombieHealthBars = ParseBoolValue(aVal, gShowZombieHealthBars);
 			else if (aKey == "unlock_all")
 				gUnlockAllModes = ParseBoolValue(aVal, gUnlockAllModes);
 		}
@@ -111,6 +114,7 @@ namespace ModMenuConfig
 		aFile << "auto_collect=" << (gAutoCollect ? 1 : 0) << "\n";
 		aFile << "haptics=" << (gHapticsEnabled ? 1 : 0) << "\n";
 		aFile << "sharpen=" << (Sexy::gEnableSharpening ? 1 : 0) << "\n";
+		aFile << "zombie_health_bars=" << (gShowZombieHealthBars ? 1 : 0) << "\n";
 		aFile << "unlock_all=" << (gUnlockAllModes ? 1 : 0) << "\n";
 	}
 }
@@ -245,6 +249,7 @@ void ModMenu::SyncLayoutAndZOrder()
 	aState.mFreezeZombies = ModMenuConfig::gFreezeZombies;
 	aState.mHaptics = gHapticsEnabled;
 	aState.mSharpen = Sexy::gEnableSharpening;
+	aState.mShowZombieHealthBars = ModMenuConfig::gShowZombieHealthBars;
 	aState.mUnlockAll = ModMenuConfig::gUnlockAllModes;
 	aState.mSpeedMultiplier = gGameSpeedMultiplier;
 
@@ -429,6 +434,13 @@ void ModMenu::HandleNativeAction(IOSModMenu::ActionId theAction, int theIntValue
 
 	case IOSModMenu::ActionId::SET_SHARPEN:
 		Sexy::gEnableSharpening = aToggleOn;
+		ModMenuConfig::Save();
+		mApp->PlaySample(Sexy::SOUND_BUTTONCLICK);
+		IOSHaptics::PlayLight();
+		break;
+
+	case IOSModMenu::ActionId::SET_SHOW_ZOMBIE_HEALTH_BARS:
+		ModMenuConfig::gShowZombieHealthBars = aToggleOn;
 		ModMenuConfig::Save();
 		mApp->PlaySample(Sexy::SOUND_BUTTONCLICK);
 		IOSHaptics::PlayLight();
