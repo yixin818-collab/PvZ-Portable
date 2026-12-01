@@ -69,10 +69,17 @@ jobs:
         New-Item -ItemType Directory -Force -Path dist | Out-Null
         Copy-Item build/pvz-portable.exe dist/
 
+    - name: Generate artifact suffix
+      shell: pwsh
+      run: |
+        $date = [DateTimeOffset]::UtcNow.ToOffset([TimeSpan]::FromHours(8)).ToString("yyyyMMdd")
+        $sha = "${{ github.sha }}".Substring(0, 7)
+        echo "ARTIFACT_SUFFIX=b${{ github.run_number }}-$date-$sha" >> $env:GITHUB_ENV
+
     - name: Upload Artifact
       uses: actions/upload-artifact@v7
       with:
-        name: pvz-portable-windows-msvc-x64
+        name: pvz-portable-windows-msvc-x64-${{ env.ARTIFACT_SUFFIX }}
         path: dist/
 
   build-ios:
@@ -123,17 +130,23 @@ jobs:
           CODE_SIGN_IDENTITY="-" \
           CODE_SIGNING_ALLOWED=NO
 
+    - name: Generate artifact suffix
+      run: |
+        DATE=$(TZ=Asia/Shanghai date +%Y%m%d)
+        SHORT_SHA="${GITHUB_SHA:0:7}"
+        echo "ARTIFACT_SUFFIX=b${GITHUB_RUN_NUMBER}-${DATE}-${SHORT_SHA}" >> "$GITHUB_ENV"
+
     - name: Create unsigned IPA
       run: |
         APP_PATH=$(find build-ios -name "pvz-portable.app" -path "*Release*" | head -1)
         mkdir -p dist/Payload
         cp -R "$APP_PATH" dist/Payload/
         cd dist
-        zip -r -y pvz-portable-ios-arm64.ipa Payload/
+        zip -r -y "PvZ-Portable-${ARTIFACT_SUFFIX}.ipa" Payload/
         rm -rf Payload
 
     - name: Upload Artifact
       uses: actions/upload-artifact@v7
       with:
-        name: pvz-portable-ios
+        name: pvz-portable-ios-${{ env.ARTIFACT_SUFFIX }}
         path: dist/
