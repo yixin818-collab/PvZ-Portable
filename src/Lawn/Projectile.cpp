@@ -459,6 +459,61 @@ bool Projectile::IsZombieHitBySplash(Zombie* theZombie)
 	return theZombie->EffectedByDamage(static_cast<unsigned int>(mDamageRangeFlags)) && GetRectOverlap(aProjectileRect, aZombieRect) >= 0;
 }
 
+static void GetProjectileImpactCenter(const Projectile* theProj, float& outX, float& outY)
+{
+	Image* aImage = nullptr;
+	switch (theProj->mProjectileType)
+	{
+	case ProjectileType::PROJECTILE_COBBIG:
+		aImage = IMAGE_REANIM_COBCANNON_COB;
+		break;
+	case ProjectileType::PROJECTILE_PEA:
+	case ProjectileType::PROJECTILE_ZOMBIE_PEA:
+		aImage = IMAGE_PROJECTILEPEA;
+		break;
+	case ProjectileType::PROJECTILE_SNOWPEA:
+		aImage = IMAGE_PROJECTILESNOWPEA;
+		break;
+	case ProjectileType::PROJECTILE_FIREBALL:
+		aImage = nullptr;
+		break;
+	case ProjectileType::PROJECTILE_SPIKE:
+		aImage = IMAGE_PROJECTILECACTUS;
+		break;
+	case ProjectileType::PROJECTILE_STAR:
+		aImage = IMAGE_PROJECTILE_STAR;
+		break;
+	case ProjectileType::PROJECTILE_PUFF:
+		aImage = IMAGE_PUFFSHROOM_PUFF1;
+		break;
+	case ProjectileType::PROJECTILE_BASKETBALL:
+		aImage = IMAGE_REANIM_ZOMBIE_CATAPULT_BASKETBALL;
+		break;
+	case ProjectileType::PROJECTILE_CABBAGE:
+		aImage = IMAGE_REANIM_CABBAGEPULT_CABBAGE;
+		break;
+	case ProjectileType::PROJECTILE_KERNEL:
+		aImage = IMAGE_REANIM_CORNPULT_KERNAL;
+		break;
+	case ProjectileType::PROJECTILE_BUTTER:
+		aImage = IMAGE_REANIM_CORNPULT_BUTTER;
+		break;
+	case ProjectileType::PROJECTILE_MELON:
+		aImage = IMAGE_REANIM_MELONPULT_MELON;
+		break;
+	case ProjectileType::PROJECTILE_WINTERMELON:
+		aImage = IMAGE_REANIM_WINTERMELON_PROJECTILE;
+		break;
+	default:
+		break;
+	}
+
+	const float aHalfW = (aImage != nullptr) ? (static_cast<float>(aImage->GetCelWidth()) * 0.5f) : (static_cast<float>(theProj->mWidth) * 0.5f);
+	const float aHalfH = (aImage != nullptr) ? (static_cast<float>(aImage->GetCelHeight()) * 0.5f) : (static_cast<float>(theProj->mHeight) * 0.5f);
+	outX = theProj->mPosX + aHalfW;
+	outY = theProj->mPosY + theProj->mPosZ + aHalfH;
+}
+
 void Projectile::DoSplashDamage(Zombie* theZombie)
 {
 	const ProjectileDefinition& aProjectileDef = GetProjectileDef();
@@ -488,6 +543,11 @@ void Projectile::DoSplashDamage(Zombie* theZombie)
 		aSplashDamage = aOriginalDamage * aMaxSplashDamageAmount / (aSplashDamageAmount * 3);
 		aSplashDamage = std::max(aSplashDamage, 1);
 	}
+
+	float aHitX = 0.0f;
+	float aHitY = 0.0f;
+	GetProjectileImpactCenter(this, aHitX, aHitY);
+	Board::ScopedPendingHitPos aHitScope(mBoard, aHitX, aHitY);
 
 	for (Zombie* aZombie : mBoard->mZombies)
 	{
@@ -841,6 +901,11 @@ void Projectile::DoImpact(Zombie* theZombie)
 	}
 	else if (theZombie)
 	{
+		float aHitX = 0.0f;
+		float aHitY = 0.0f;
+		GetProjectileImpactCenter(this, aHitX, aHitY);
+		Board::ScopedPendingHitPos aHitScope(mBoard, aHitX, aHitY);
+
 		unsigned int aDamageFlags = GetDamageFlags(theZombie);
 		theZombie->TakeDamage(GetProjectileDef().mDamage, aDamageFlags);
 	}

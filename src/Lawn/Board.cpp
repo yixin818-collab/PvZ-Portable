@@ -7037,10 +7037,18 @@ void Board::ClearDamageFloatTexts()
 	{
 		aItem.mActive = false;
 	}
+	for (DamageSpark& aSpark : mDamageSparks)
+	{
+		aSpark.mActive = false;
+	}
 	mDamageFloatSpawnSeq = 0;
+	mDamageSparkSpawnSeq = 0;
+	mHasPendingHitPos = false;
+	mPendingHitX = 0.0f;
+	mPendingHitY = 0.0f;
 }
 
-void Board::SpawnDamageFloatText(Zombie* theZombie, int theArmorDamage, int theBodyDamage, bool theForceLethalStyle)
+void Board::SpawnDamageFloatText(Zombie* theZombie, int theArmorDamage, int theBodyDamage, bool theForceLethalStyle, bool theArmorBroken)
 {
 	if (!ModMenuConfig::gShowDamageNumbers)
 		return;
@@ -7058,43 +7066,32 @@ void Board::SpawnDamageFloatText(Zombie* theZombie, int theArmorDamage, int theB
 		return;
 
 	DamageFloatType aType = DamageFloatType::DAMAGE_FLOAT_NORMAL;
+	uint8_t aSparkR = 255;
+	uint8_t aSparkG = 255;
+	uint8_t aSparkB = 255;
 	if (theForceLethalStyle || aTotalDamage >= 400)
 	{
 		aType = DamageFloatType::DAMAGE_FLOAT_LETHAL;
+		aSparkR = 255;
+		aSparkG = 75;
+		aSparkB = 55;
 	}
 	else if (aArmorDamage > aBodyDamage)
 	{
 		aType = DamageFloatType::DAMAGE_FLOAT_ARMOR;
+		aSparkR = 110;
+		aSparkG = 200;
+		aSparkB = 255;
 	}
 	else if (aTotalDamage >= 80)
 	{
 		aType = DamageFloatType::DAMAGE_FLOAT_HEAVY;
+		aSparkR = 255;
+		aSparkG = 195;
+		aSparkB = 40;
 	}
 
-	const ZombieID aZombieID = ZombieGetID(theZombie);
-
-	// Anti-clutter combo merge: merge same-zombie, same-type hits within 100ms (10 ticks at 100Hz)
-	constexpr uint32_t kMergeWindowTicks = 10;
-	if (aZombieID != ZombieID::ZOMBIEID_NULL)
-	{
-		for (DamageFloatText& aSlot : mDamageFloatTexts)
-		{
-			if (!aSlot.mActive || aSlot.mZombieID != aZombieID || aSlot.mType != aType)
-				continue;
-
-			if (mBoardUpdateCounter >= aSlot.mLastHitTick &&
-				(mBoardUpdateCounter - aSlot.mLastHitTick) <= kMergeWindowTicks)
-			{
-				aSlot.mDamage += aTotalDamage;
-				aSlot.mAge = std::min(aSlot.mAge * 0.35f, 0.06f);
-				aSlot.mPopTimer = 0.0f;
-				aSlot.mLastHitTick = mBoardUpdateCounter;
-				return;
-			}
-		}
-	}
-
-	// Acquire an inactive slot, or evict the oldest active slot when full
+	// Acquire an inactive slot, or evict the oldest active slot when full (no combo merge)
 	DamageFloatText* aTarget = nullptr;
 	uint32_t aOldestOrder = UINT32_MAX;
 	for (DamageFloatText& aSlot : mDamageFloatTexts)
@@ -7114,29 +7111,86 @@ void Board::SpawnDamageFloatText(Zombie* theZombie, int theArmorDamage, int theB
 	if (aTarget == nullptr)
 		return;
 
-	const Rect aRect = theZombie->GetZombieRect();
-	const float aJitterX = RandRangeFloat(-6.0f, 6.0f);
-	const float aSpawnX = static_cast<float>(aRect.mX) + static_cast<float>(aRect.mWidth) * 0.5f + aJitterX;
-	const float aSpawnY = std::max(static_cast<float>(aRect.mY) - 12.0f, 18.0f);
+	float aSpawnX = 0.0f;
+	float aSpawnY = 0.0f;
+	if (mHasPendingHitPos)
+	{
+		aSpawnX = mPendingHitX + RandRangeFloat(-3.0f, 3.0f);
+		aSpawnY = mPendingHitY + RandRangeFloat(-3.0f, 3.0f);
+	}
+	else
+	{
+		const Rect aRect = theZombie->GetZombieRect();
+		aSpawnX = static_cast<float>(aRect.mX) + static_cast<float>(aRect.mWidth) * 0.5f + RandRangeFloat(-6.0f, 6.0f);
+		aSpawnY = static_cast<float>(aRect.mY) + static_cast<float>(aRect.mHeight) * 0.45f + RandRangeFloat(-6.0f, 6.0f);
+	}
+	aSpawnY = std::clamp(aSpawnY, 12.0f, 590.0f);
+
+	const bool aIsHighImpact = (aType == DamageFloatType::DAMAGE_FLOAT_HEAVY || aType == DamageFloatType::DAMAGE_FLOAT_LETHAL);
 
 	aTarget->mActive = true;
-	aTarget->mZombieID = aZombieID;
 	aTarget->mX = aSpawnX;
 	aTarget->mY = aSpawnY;
-	aTarget->mBaseY = aSpawnY;
+	aTarget->mVelX = RandRangeFloat(-65.0f, 65.0f);
+	aTarget->mVelY = aIsHighImpact ? RandRangeFloat(-150.0f, -95.0f) : RandRangeFloat(-125.0f, -75.0f);
 	aTarget->mDamage = aTotalDamage;
 	aTarget->mType = aType;
 	aTarget->mAge = 0.0f;
-	aTarget->mDuration = (aType == DamageFloatType::DAMAGE_FLOAT_LETHAL) ? 0.56f : 0.50f;
+	aTarget->mDuration = RandRangeFloat(0.48f, 0.58f);
 	aTarget->mPopTimer = 0.0f;
-	aTarget->mLastHitTick = mBoardUpdateCounter;
 	aTarget->mSpawnOrder = ++mDamageFloatSpawnSeq;
+
+	// Spawn companion micro-sparks from the exact same impact origin
+	const bool aBigBurst = aIsHighImpact || theArmorBroken;
+	const int aSparkCount = aBigBurst ? RandRangeInt(4, 5) : RandRangeInt(2, 3);
+	constexpr float kTwoPi = 6.2831853f;
+
+	for (int i = 0; i < aSparkCount; ++i)
+	{
+		DamageSpark* aSparkSlot = nullptr;
+		uint32_t aOldestSparkOrder = UINT32_MAX;
+		for (DamageSpark& aCandidate : mDamageSparks)
+		{
+			if (!aCandidate.mActive)
+			{
+				aSparkSlot = &aCandidate;
+				break;
+			}
+			if (aSparkSlot == nullptr || aCandidate.mSpawnOrder < aOldestSparkOrder)
+			{
+				aSparkSlot = &aCandidate;
+				aOldestSparkOrder = aCandidate.mSpawnOrder;
+			}
+		}
+
+		if (aSparkSlot == nullptr)
+			break;
+
+		// Faster (~1.3x) and wider-angle starburst (upper hemisphere to full 360 deg with slight upward lift)
+		const float aAngle = RandRangeFloat(0.0f, kTwoPi);
+		const float aSpeed = aBigBurst ? RandRangeFloat(135.0f, 205.0f) : RandRangeFloat(105.0f, 165.0f);
+
+		aSparkSlot->mActive = true;
+		aSparkSlot->mX = aSpawnX;
+		aSparkSlot->mY = aSpawnY;
+		aSparkSlot->mVelX = std::cos(aAngle) * aSpeed;
+		aSparkSlot->mVelY = std::sin(aAngle) * aSpeed - 24.0f;
+		aSparkSlot->mR = aSparkR;
+		aSparkSlot->mG = aSparkG;
+		aSparkSlot->mB = aSparkB;
+		aSparkSlot->mAge = 0.0f;
+		aSparkSlot->mDuration = RandRangeFloat(0.25f, 0.35f);
+		aSparkSlot->mSpawnOrder = ++mDamageSparkSpawnSeq;
+	}
 }
 
 void Board::UpdateDamageFloatTexts()
 {
 	constexpr float kDeltaTime = 0.01f;
-	constexpr float kFloatDistance = 18.0f;
+	constexpr float kGravity = 320.0f;
+	// pow(0.25f, 0.01f) ~= 0.9862327f for smooth horizontal air resistance
+	constexpr float kHorizDragPerTick = 0.9862327f;
+	constexpr float kSparkDragPerTick = 0.975f;
 
 	for (DamageFloatText& aItem : mDamageFloatTexts)
 	{
@@ -7151,10 +7205,28 @@ void Board::UpdateDamageFloatTexts()
 			continue;
 		}
 
-		const float aProgress = std::clamp(aItem.mAge / aItem.mDuration, 0.0f, 1.0f);
-		const float aInv = 1.0f - aProgress;
-		const float aEaseOut = 1.0f - aInv * aInv;
-		aItem.mY = aItem.mBaseY - kFloatDistance * aEaseOut;
+		aItem.mVelY += kGravity * kDeltaTime;
+		aItem.mVelX *= kHorizDragPerTick;
+		aItem.mX += aItem.mVelX * kDeltaTime;
+		aItem.mY += aItem.mVelY * kDeltaTime;
+	}
+
+	for (DamageSpark& aSpark : mDamageSparks)
+	{
+		if (!aSpark.mActive)
+			continue;
+
+		aSpark.mAge += kDeltaTime;
+		if (aSpark.mAge >= aSpark.mDuration)
+		{
+			aSpark.mActive = false;
+			continue;
+		}
+
+		aSpark.mVelY += kGravity * kDeltaTime;
+		aSpark.mVelX *= kSparkDragPerTick;
+		aSpark.mX += aSpark.mVelX * kDeltaTime;
+		aSpark.mY += aSpark.mVelY * kDeltaTime;
 	}
 }
 
@@ -7164,21 +7236,6 @@ void Board::DrawDamageFloatTexts(Graphics* g)
 		return;
 
 	if (mApp == nullptr || mApp->mGameScene != GameScenes::SCENE_PLAYING)
-		return;
-
-	_Font* aFont = Sexy::FONT_CONTINUUMBOLD14;
-	float aBaseScale = 0.78f;
-	if (aFont == nullptr)
-	{
-		aFont = Sexy::FONT_DWARVENTODCRAFT12;
-		aBaseScale = 0.85f;
-	}
-	if (aFont == nullptr)
-	{
-		aFont = Sexy::FONT_PICO129;
-		aBaseScale = 1.0f;
-	}
-	if (aFont == nullptr)
 		return;
 
 	int aVisibleLeft = 0;
@@ -7200,82 +7257,121 @@ void Board::DrawDamageFloatTexts(Graphics* g)
 	const bool aSavedLinearBlend = g->GetLinearBlend();
 	const bool aSavedFastStretch = g->GetFastStretch();
 
-	g->SetFont(aFont);
-	g->SetLinearBlend(true);
-	g->SetFastStretch(false);
-
-	const int aAscent = aFont->GetAscent();
-
-	for (const DamageFloatText& aItem : mDamageFloatTexts)
+	// 1. Draw companion 2x2px micro-sparks first so they frame the digits cleanly
+	for (const DamageSpark& aSpark : mDamageSparks)
 	{
-		if (!aItem.mActive || aItem.mDamage <= 0)
+		if (!aSpark.mActive)
 			continue;
 
-		if (aItem.mX + 40.0f < static_cast<float>(aVisibleLeft) ||
-			aItem.mX - 40.0f > static_cast<float>(aVisibleRight))
+		if (aSpark.mX + 4.0f < static_cast<float>(aVisibleLeft) ||
+			aSpark.mX - 4.0f > static_cast<float>(aVisibleRight))
 			continue;
 
-		const float aProgress = std::clamp(aItem.mAge / aItem.mDuration, 0.0f, 1.0f);
-		float aAlphaFactor = 1.0f;
-		if (aProgress > 0.6f)
+		const float aProgress = std::clamp(aSpark.mAge / aSpark.mDuration, 0.0f, 1.0f);
+		const float aFade = 1.0f - aProgress;
+		const int aAlpha = static_cast<int>(std::round(235.0f * aFade * aFade));
+		if (aAlpha <= 2)
+			continue;
+
+		const int aDrawX = static_cast<int>(std::round(aSpark.mX)) - 1;
+		const int aDrawY = static_cast<int>(std::round(aSpark.mY)) - 1;
+		g->SetColor(Color(aSpark.mR, aSpark.mG, aSpark.mB, aAlpha));
+		g->FillRect(aDrawX, aDrawY, 2, 2);
+	}
+
+	// 2. Draw damage numbers with preserved compact font, 1px light shadow, and color tiers
+	_Font* aFont = Sexy::FONT_CONTINUUMBOLD14;
+	float aBaseScale = 0.78f;
+	if (aFont == nullptr)
+	{
+		aFont = Sexy::FONT_DWARVENTODCRAFT12;
+		aBaseScale = 0.85f;
+	}
+	if (aFont == nullptr)
+	{
+		aFont = Sexy::FONT_PICO129;
+		aBaseScale = 1.0f;
+	}
+
+	if (aFont != nullptr)
+	{
+		g->SetFont(aFont);
+		g->SetLinearBlend(true);
+		g->SetFastStretch(false);
+
+		const int aAscent = aFont->GetAscent();
+
+		for (const DamageFloatText& aItem : mDamageFloatTexts)
 		{
-			aAlphaFactor = std::clamp((1.0f - aProgress) / 0.4f, 0.0f, 1.0f);
+			if (!aItem.mActive || aItem.mDamage <= 0)
+				continue;
+
+			if (aItem.mX + 40.0f < static_cast<float>(aVisibleLeft) ||
+				aItem.mX - 40.0f > static_cast<float>(aVisibleRight))
+				continue;
+
+			const float aProgress = std::clamp(aItem.mAge / aItem.mDuration, 0.0f, 1.0f);
+			float aAlphaFactor = 1.0f;
+			if (aProgress > 0.55f)
+			{
+				aAlphaFactor = std::clamp((1.0f - aProgress) / 0.45f, 0.0f, 1.0f);
+			}
+
+			const int aTextAlpha = static_cast<int>(std::round(255.0f * aAlphaFactor));
+			if (aTextAlpha <= 2)
+				continue;
+			const int aShadowAlpha = static_cast<int>(std::round(190.0f * aAlphaFactor));
+
+			Color aTextColor(255, 255, 255, aTextAlpha);
+			float aTierScale = 1.0f;
+			switch (aItem.mType)
+			{
+			case DamageFloatType::DAMAGE_FLOAT_ARMOR:
+				aTextColor = Color(110, 200, 255, aTextAlpha);
+				aTierScale = 1.0f;
+				break;
+			case DamageFloatType::DAMAGE_FLOAT_HEAVY:
+				aTextColor = Color(255, 195, 40, aTextAlpha);
+				aTierScale = 1.10f;
+				break;
+			case DamageFloatType::DAMAGE_FLOAT_LETHAL:
+				aTextColor = Color(255, 75, 55, aTextAlpha);
+				aTierScale = 1.16f;
+				break;
+			case DamageFloatType::DAMAGE_FLOAT_NORMAL:
+			default:
+				aTextColor = Color(255, 255, 255, aTextAlpha);
+				aTierScale = 1.0f;
+				break;
+			}
+
+			// Crisp 60ms pop-in bounce: 1.15x -> 1.0x
+			const float aPopT = std::clamp(aItem.mPopTimer / 0.06f, 0.0f, 1.0f);
+			const float aPopInv = 1.0f - aPopT;
+			const float aPopScale = 1.0f + 0.15f * aPopInv * aPopInv;
+			const float aFinalScale = aBaseScale * aTierScale * aPopScale;
+
+			char aNumBuf[16];
+			const int aLen = std::snprintf(aNumBuf, sizeof(aNumBuf), "%d", aItem.mDamage);
+			if (aLen <= 0)
+				continue;
+			const std::string_view aText(aNumBuf, static_cast<size_t>(std::min<int>(aLen, static_cast<int>(sizeof(aNumBuf) - 1))));
+
+			const int aTextW = aFont->StringWidth(aText);
+			const int aDrawX = static_cast<int>(std::round(aItem.mX - static_cast<float>(aTextW) * 0.5f));
+			const int aDrawY = static_cast<int>(std::round(aItem.mY + static_cast<float>(aAscent) * 0.5f));
+
+			g->SetScale(aFinalScale, aFinalScale, aItem.mX, aItem.mY);
+
+			if (aShadowAlpha > 1)
+			{
+				g->SetColor(Color(0, 0, 0, aShadowAlpha));
+				g->DrawString(aText, aDrawX + 1, aDrawY + 1);
+			}
+
+			g->SetColor(aTextColor);
+			g->DrawString(aText, aDrawX, aDrawY);
 		}
-
-		const int aTextAlpha = static_cast<int>(std::round(255.0f * aAlphaFactor));
-		if (aTextAlpha <= 2)
-			continue;
-		const int aShadowAlpha = static_cast<int>(std::round(190.0f * aAlphaFactor));
-
-		Color aTextColor(255, 255, 255, aTextAlpha);
-		float aTierScale = 1.0f;
-		switch (aItem.mType)
-		{
-		case DamageFloatType::DAMAGE_FLOAT_ARMOR:
-			aTextColor = Color(110, 200, 255, aTextAlpha);
-			aTierScale = 1.0f;
-			break;
-		case DamageFloatType::DAMAGE_FLOAT_HEAVY:
-			aTextColor = Color(255, 195, 40, aTextAlpha);
-			aTierScale = 1.10f;
-			break;
-		case DamageFloatType::DAMAGE_FLOAT_LETHAL:
-			aTextColor = Color(255, 75, 55, aTextAlpha);
-			aTierScale = 1.16f;
-			break;
-		case DamageFloatType::DAMAGE_FLOAT_NORMAL:
-		default:
-			aTextColor = Color(255, 255, 255, aTextAlpha);
-			aTierScale = 1.0f;
-			break;
-		}
-
-		// Subtle 70ms pop-in bounce: 1.12x -> 1.0x
-		const float aPopT = std::clamp(aItem.mPopTimer / 0.07f, 0.0f, 1.0f);
-		const float aPopInv = 1.0f - aPopT;
-		const float aPopScale = 1.0f + 0.12f * aPopInv * aPopInv;
-		const float aFinalScale = aBaseScale * aTierScale * aPopScale;
-
-		char aNumBuf[16];
-		const int aLen = std::snprintf(aNumBuf, sizeof(aNumBuf), "%d", aItem.mDamage);
-		if (aLen <= 0)
-			continue;
-		const std::string_view aText(aNumBuf, static_cast<size_t>(std::min<int>(aLen, static_cast<int>(sizeof(aNumBuf) - 1))));
-
-		const int aTextW = aFont->StringWidth(aText);
-		const int aDrawX = static_cast<int>(std::round(aItem.mX - static_cast<float>(aTextW) * 0.5f));
-		const int aDrawY = static_cast<int>(std::round(aItem.mY + static_cast<float>(aAscent) * 0.5f));
-
-		g->SetScale(aFinalScale, aFinalScale, aItem.mX, aItem.mY);
-
-		if (aShadowAlpha > 1)
-		{
-			g->SetColor(Color(0, 0, 0, aShadowAlpha));
-			g->DrawString(aText, aDrawX + 1, aDrawY + 1);
-		}
-
-		g->SetColor(aTextColor);
-		g->DrawString(aText, aDrawX, aDrawY);
 	}
 
 	// Restore Graphics state without heap allocations

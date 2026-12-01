@@ -260,22 +260,77 @@ public:
 	struct DamageFloatText
 	{
 		bool			mActive = false;
-		ZombieID		mZombieID = ZombieID::ZOMBIEID_NULL;
 		float			mX = 0.0f;
 		float			mY = 0.0f;
-		float			mBaseY = 0.0f;
+		float			mVelX = 0.0f;
+		float			mVelY = 0.0f;
 		int32_t			mDamage = 0;
 		DamageFloatType	mType = DamageFloatType::DAMAGE_FLOAT_NORMAL;
 		float			mAge = 0.0f;
-		float			mDuration = 0.50f;
+		float			mDuration = 0.52f;
 		float			mPopTimer = 0.0f;
-		uint32_t		mLastHitTick = 0;
 		uint32_t		mSpawnOrder = 0;
 	};
 
-	static constexpr int			MAX_DAMAGE_FLOAT_TEXTS = 64;
+	struct DamageSpark
+	{
+		bool			mActive = false;
+		float			mX = 0.0f;
+		float			mY = 0.0f;
+		float			mVelX = 0.0f;
+		float			mVelY = 0.0f;
+		uint8_t			mR = 255;
+		uint8_t			mG = 255;
+		uint8_t			mB = 255;
+		float			mAge = 0.0f;
+		float			mDuration = 0.30f;
+		uint32_t		mSpawnOrder = 0;
+	};
+
+	static constexpr int			MAX_DAMAGE_FLOAT_TEXTS = 128;
+	static constexpr int			MAX_DAMAGE_SPARKS = 160;
 	DamageFloatText					mDamageFloatTexts[MAX_DAMAGE_FLOAT_TEXTS];
+	DamageSpark						mDamageSparks[MAX_DAMAGE_SPARKS];
 	uint32_t						mDamageFloatSpawnSeq = 0;
+	uint32_t						mDamageSparkSpawnSeq = 0;
+	bool							mHasPendingHitPos = false;
+	float							mPendingHitX = 0.0f;
+	float							mPendingHitY = 0.0f;
+
+	struct ScopedPendingHitPos
+	{
+		Board*	mBoard;
+		bool	mPrevHas;
+		float	mPrevX;
+		float	mPrevY;
+
+		ScopedPendingHitPos(Board* theBoard, float theX, float theY)
+			: mBoard(theBoard)
+			, mPrevHas(theBoard != nullptr ? theBoard->mHasPendingHitPos : false)
+			, mPrevX(theBoard != nullptr ? theBoard->mPendingHitX : 0.0f)
+			, mPrevY(theBoard != nullptr ? theBoard->mPendingHitY : 0.0f)
+		{
+			if (mBoard != nullptr)
+			{
+				mBoard->mHasPendingHitPos = true;
+				mBoard->mPendingHitX = theX;
+				mBoard->mPendingHitY = theY;
+			}
+		}
+
+		~ScopedPendingHitPos()
+		{
+			if (mBoard != nullptr)
+			{
+				mBoard->mHasPendingHitPos = mPrevHas;
+				mBoard->mPendingHitX = mPrevX;
+				mBoard->mPendingHitY = mPrevY;
+			}
+		}
+
+		ScopedPendingHitPos(const ScopedPendingHitPos&) = delete;
+		ScopedPendingHitPos& operator=(const ScopedPendingHitPos&) = delete;
+	};
 
 public:
 	Board(LawnApp* theApp);
@@ -286,7 +341,7 @@ public:
 	void							DrawGameObjects(Graphics* g);
 	void							DrawZombieHealthBars(Graphics* g);
 	void							ClearDamageFloatTexts();
-	void							SpawnDamageFloatText(Zombie* theZombie, int theArmorDamage, int theBodyDamage, bool theForceLethalStyle = false);
+	void							SpawnDamageFloatText(Zombie* theZombie, int theArmorDamage, int theBodyDamage, bool theForceLethalStyle = false, bool theArmorBroken = false);
 	void							UpdateDamageFloatTexts();
 	void							DrawDamageFloatTexts(Graphics* g);
 	void							ClearCursor();

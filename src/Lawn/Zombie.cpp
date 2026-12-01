@@ -7652,7 +7652,7 @@ int Zombie::TakeShieldDamage(int theDamage, unsigned int theDamageFlags)
 	mShieldHealth -= aDamageActual;
 	if (gTakeDamageDepth == 0 && aDamageActual > 0 && mBoard != nullptr && !IsDeadOrDying())
 	{
-		mBoard->SpawnDamageFloatText(this, aDamageActual, 0, false);
+		mBoard->SpawnDamageFloatText(this, aDamageActual, 0, false, mShieldHealth == 0);
 	}
 	if (mShieldHealth == 0)
 	{
@@ -7763,7 +7763,7 @@ int Zombie::TakeHelmDamage(int theDamage, unsigned int theDamageFlags)
 	mHelmHealth -= aDamageActual;
 	if (gTakeDamageDepth == 0 && aDamageActual > 0 && mBoard != nullptr && !IsDeadOrDying())
 	{
-		mBoard->SpawnDamageFloatText(this, aDamageActual, 0, false);
+		mBoard->SpawnDamageFloatText(this, aDamageActual, 0, false, mHelmHealth == 0);
 	}
 	if (TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_FREEZE)))
 	{
@@ -8021,7 +8021,9 @@ void Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags)
 	if (mZombiePhase == ZombiePhase::PHASE_JACK_IN_THE_BOX_POPPING || IsDeadOrDying())
 		return;
 
-	const int aBeforeArmor = std::max(0, mHelmHealth) + std::max(0, mShieldHealth);
+	const int aBeforeHelm = std::max(0, mHelmHealth);
+	const int aBeforeShield = std::max(0, mShieldHealth);
+	const int aBeforeArmor = aBeforeHelm + aBeforeShield;
 	const int aBeforeBody = std::max(0, mBodyHealth);
 
 	{
@@ -8052,13 +8054,16 @@ void Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags)
 
 	if (mBoard != nullptr)
 	{
-		const int aAfterArmor = std::max(0, mHelmHealth) + std::max(0, mShieldHealth);
+		const int aAfterHelm = std::max(0, mHelmHealth);
+		const int aAfterShield = std::max(0, mShieldHealth);
+		const int aAfterArmor = aAfterHelm + aAfterShield;
 		const int aAfterBody = std::max(0, mBodyHealth);
 		const int aArmorDelta = std::max(0, aBeforeArmor - aAfterArmor);
 		const int aBodyDelta = std::max(0, aBeforeBody - aAfterBody);
+		const bool aArmorBroken = (aBeforeHelm > 0 && aAfterHelm == 0) || (aBeforeShield > 0 && aAfterShield == 0);
 		if (aArmorDelta + aBodyDelta > 0)
 		{
-			mBoard->SpawnDamageFloatText(this, aArmorDelta, aBodyDelta, false);
+			mBoard->SpawnDamageFloatText(this, aArmorDelta, aBodyDelta, false, aArmorBroken);
 		}
 	}
 }
