@@ -933,9 +933,16 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 				break;
 
 			case SDL_EVENT_MOUSE_WHEEL:
+			{
 				mLastUserInputTick = mLastTimerTime;
+				int aWheelX = 0;
+				int aWheelY = 0;
+				RemapWindowEventCoords(this, event.wheel.mouse_x, event.wheel.mouse_y, aWheelX, aWheelY);
+				if (event.wheel.y != 0.0f && OnMouseWheelZoom(event.wheel.y, aWheelX, aWheelY))
+					break;
 				mWidgetManager->MouseWheel(event.wheel.integer_y);
 				break;
+			}
 
 #if PVZP_TARGET_IOS
 			case SDL_EVENT_FINGER_DOWN:
@@ -1157,8 +1164,19 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 					(event.button.button == SDL_BUTTON_LEFT) ? 1 :
 					(event.button.button == SDL_BUTTON_RIGHT) ? -1 :
 					3;
-				if (event.button.clicks == 2)
+				if (event.button.button == SDL_BUTTON_MIDDLE)
+				{
+					if (event.button.clicks >= 2)
+					{
+						OnMiddleButtonDoubleClick();
+						break;
+					}
+					btn = 3;
+				}
+				else if (event.button.clicks == 2)
+				{
 					btn = (event.button.button == SDL_BUTTON_LEFT) ? 2 : -2;
+				}
 
 				aShouldYieldForLogicTick = EnqueueOrDispatchPointerEvent(
 					this, QueuedPointerEvent{ QueuedPointerKind::DOWN, x, y, btn, event.button.which == SDL_TOUCH_MOUSEID });
@@ -1195,6 +1213,13 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 					SwitchScreenMode(!mIsWindowed);
 					break;
 				}
+
+#if !PVZP_TARGET_IOS
+				if (!event.key.repeat && event.key.key == SDLK_F1 && OnToggleModMenuHotkey())
+				{
+					break;
+				}
+#endif
 
 				mWidgetManager->KeyDown(SDLKeyToKeyCode(event.key.key));
 

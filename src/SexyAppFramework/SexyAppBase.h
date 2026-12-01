@@ -452,6 +452,9 @@ public:
 	virtual void			OnTouchPinchEnd() {}
 	virtual void			OnTouchTwoFingerDoubleTap() {}
 	virtual void			OnCancelActiveSingleTouch() {}
+	virtual bool			OnMouseWheelZoom(float /*theWheelY*/, int /*theLogicalX*/, int /*theLogicalY*/) { return false; }
+	virtual void			OnMiddleButtonDoubleClick() {}
+	virtual bool			OnToggleModMenuHotkey() { return false; }
 
 	// Public methods
 	virtual void			BeginPopup();

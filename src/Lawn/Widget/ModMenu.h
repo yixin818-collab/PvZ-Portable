@@ -22,6 +22,9 @@
 #ifndef __MODMENU_H__
 #define __MODMENU_H__
 
+#include <string>
+#include <vector>
+
 #include "widget/Widget.h"
 #include "platform/ios/IOSModMenu.h"
 
@@ -47,8 +50,9 @@ namespace ModMenuConfig
 	void Save();
 }
 
-// Controller bridging gameplay Mod features to the iOS native UIKit Liquid Glass overlay (YXmod).
-// Old in-engine C++ button/panel rendering is disabled so there is no duplicate UI or touch interception.
+// Cross-platform Mod Menu controller:
+// - iOS (PVZP_TARGET_IOS): bridges to native UIKit Liquid Glass overlay (IOSModMenu) + stone buttons.
+// - Desktop (Windows/macOS/Linux): renders an interactive PvZ tombstone Widget panel toggled via F1 or YXmod button.
 class ModMenu : public Sexy::Widget
 {
 public:
@@ -57,20 +61,75 @@ public:
 	bool mPausedBoardByModMenu = false;
 	bool mNativeInitialized = false;
 
+#if !PVZP_TARGET_IOS
+	enum DesktopTab
+	{
+		TAB_RESOURCE = 0,
+		TAB_PLANT,
+		TAB_BATTLE,
+		TAB_SANDBOX,
+		TAB_SYSTEM,
+		TAB_COUNT
+	};
+
+	struct DesktopControl
+	{
+		int mId = 0;
+		Sexy::Rect mRect;
+		bool mIsToggle = false;
+		bool mIsSelected = false;
+		bool mEnabled = true;
+		int mAccent = 0; // 0 = default, 1 = green/active, 2 = gold, 3 = red
+		std::string mLabel;
+	};
+
+	int mActiveTab = TAB_RESOURCE;
+	int mSelectedSandboxZombie = 0;
+	int mSelectedSandboxRow = 0; // 0 = Random, 1..6 = Row 1..6
+	int mUnlockFeedbackTicks = 0;
+	int mPressedItemId = 0;
+	int mHoverX = -1;
+	int mHoverY = -1;
+	Sexy::Rect mFloatButtonRect;
+	Sexy::Rect mPanelRect;
+	Sexy::Rect mCloseButtonRect;
+	Sexy::Rect mTabRects[TAB_COUNT];
+	std::vector<DesktopControl> mControls;
+#endif
+
 public:
 	explicit ModMenu(LawnApp* theApp);
 	~ModMenu() override;
 
 	void SyncLayoutAndZOrder();
 	void SetExpanded(bool theExpanded);
+	void ToggleFromHotkey();
 	bool IsExpanded() const { return mExpanded; }
 
 	void Draw(Sexy::Graphics* g) override;
+
+#if !PVZP_TARGET_IOS
+	void Update() override;
+	void MouseMove(int x, int y) override;
+	void MouseDrag(int x, int y) override;
+	void MouseDown(int x, int y, int theClickCount) override;
+	void MouseUp(int x, int y, int theClickCount) override;
+	void MouseWheel(int theDelta) override;
+	void KeyDown(Sexy::KeyCode theKey) override;
+#endif
 
 private:
 	bool HasAnyActiveCheat() const;
 	void HandleNativeExpandedChanged(bool theExpanded);
 	void HandleNativeAction(IOSModMenu::ActionId theAction, int theIntValue, float theFloatValue);
+
+#if !PVZP_TARGET_IOS
+	void RebuildDesktopLayout();
+	void RebuildDesktopControls();
+	int HitTestDesktopItem(int x, int y) const;
+	void ActivateDesktopItem(int theItemId);
+	void DrawDesktopStonePanel(Sexy::Graphics* g, const Sexy::Rect& theRect) const;
+#endif
 };
 
 #endif // __MODMENU_H__

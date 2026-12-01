@@ -221,6 +221,9 @@ public:
 	void							OnTouchPinchEnd() override;
 	void							OnTouchTwoFingerDoubleTap() override;
 	void							OnCancelActiveSingleTouch() override;
+	bool							OnMouseWheelZoom(float theWheelY, int theLogicalX, int theLogicalY) override;
+	void							OnMiddleButtonDoubleClick() override;
+	bool							OnToggleModMenuHotkey() override;
 	bool							ChangeDirHook(const char* theIntendedPath) override;
 	virtual bool					NeedRegister();
 	virtual void					UpdateRegisterInfo();

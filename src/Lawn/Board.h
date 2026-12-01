@@ -378,6 +378,7 @@ public:
 	float							mCamResetStartZoom = 1.0f;
 	float							mCamResetStartPanX = 0.0f;
 	float							mCamResetStartPanY = 0.0f;
+	int								mCamMousePanButton = 0; // 0 = touch/none, 3 = middle mouse, -1 = right mouse
 	std::atomic<bool>				mCamSmoothResetRequested{false};
 	std::atomic<bool>				mCamImmediateResetRequested{false};
 
@@ -409,6 +410,7 @@ public:
 	void							OnFreeCameraPinchUpdate(float theMidX, float theMidY, float theDist);
 	void							OnFreeCameraPinchEnd();
 	void							OnFreeCameraTwoFingerDoubleTap();
+	void							OnFreeCameraMouseWheel(float theWheelY, int theScreenX, int theScreenY);
 	void							CancelActiveTouchForPinch();
 	void							ScreenToWorld(int theScreenX, int theScreenY, int& outWorldX, int& outWorldY) const;
 	bool							IsPointInTopHUD(int theScreenX, int theScreenY) const;

@@ -2859,13 +2859,13 @@ void Board::ProcessSandboxCommands()
 
 bool Board::CanUseFreeCamera() const
 {
-	return PVZP_TARGET_IOS &&
-		ModMenuConfig::gEnableFreeCamera &&
+	return ModMenuConfig::gEnableFreeCamera &&
 		mApp != nullptr &&
 		mApp->mGameScene == GameScenes::SCENE_PLAYING &&
 		!mPaused &&
 		mBoardFadeOutCounter < 0 &&
-		mApp->GetDialogCount() == 0;
+		mApp->GetDialogCount() == 0 &&
+		!(mApp->mModMenu && mApp->mModMenu->IsExpanded());
 }
 
 void Board::ClampFreeCamera()
@@ -2904,6 +2904,7 @@ void Board::ResetFreeCameraImmediate()
 	mCamPinching = false;
 	mCamSinglePanning = false;
 	mCamSinglePanCandidate = false;
+	mCamMousePanButton = 0;
 	mCamResetAnimating = false;
 	mCamResetElapsed = 0.0f;
 	mCamSmoothResetRequested.store(false, std::memory_order_relaxed);
@@ -2915,6 +2916,7 @@ void Board::StartFreeCameraReset()
 	mCamPinching = false;
 	mCamSinglePanning = false;
 	mCamSinglePanCandidate = false;
+	mCamMousePanButton = 0;
 	mCamVelX = 0.0f;
 	mCamVelY = 0.0f;
 	if (mCamZoom <= 1.001f && std::fabs(mCamPanX) < 0.5f && std::fabs(mCamPanY) < 0.5f)
@@ -3101,6 +3103,36 @@ void Board::OnFreeCameraTwoFingerDoubleTap()
 	}
 }
 
+void Board::OnFreeCameraMouseWheel(float theWheelY, int theScreenX, int theScreenY)
+{
+	if (!CanUseFreeCamera() || std::fabs(theWheelY) < 1e-4f)
+		return;
+
+	const float aLocalX = static_cast<float>(theScreenX - mX);
+	const float aLocalY = static_cast<float>(theScreenY - mY);
+	const float aWorldAnchorX = (aLocalX - mCamPanX) / mCamZoom;
+	const float aWorldAnchorY = (aLocalY - mCamPanY) / mCamZoom;
+
+	const float aClampedWheel = std::clamp(theWheelY, -4.0f, 4.0f);
+	const float aFactor = std::pow(1.16f, aClampedWheel);
+	const float aNewZoom = std::clamp(mCamZoom * aFactor, 1.0f, 4.0f);
+
+	if (theWheelY < 0.0f && aNewZoom < 1.05f)
+	{
+		StartFreeCameraReset();
+		return;
+	}
+
+	mCamResetAnimating = false;
+	mCamVelX = 0.0f;
+	mCamVelY = 0.0f;
+	mCamZoom = aNewZoom;
+	mCamPanX = aLocalX - aWorldAnchorX * mCamZoom;
+	mCamPanY = aLocalY - aWorldAnchorY * mCamZoom;
+	ClampFreeCamera();
+	MarkDirty();
+}
+
 void Board::CancelActiveTouchForPinch()
 {
 	if (mTouchDragMode == TouchDragMode::PLANT && IsPlantInCursor())
@@ -3116,6 +3148,7 @@ void Board::CancelActiveTouchForPinch()
 	mTouchDragLeftSource = false;
 	mCamSinglePanCandidate = false;
 	mCamSinglePanning = false;
+	mCamMousePanButton = 0;
 	mCamVelX = 0.0f;
 	mCamVelY = 0.0f;
 	MarkDirty();
@@ -3676,11 +3709,13 @@ void Board::MouseDrag(int x, int y)
 
 	if (mCamSinglePanCandidate || mCamSinglePanning)
 	{
+		const bool aAllowAnyCursor = (mCamMousePanButton == 3);
 		if (!CanUseFreeCamera() || !IsFreeCameraZoomed() || mCamPinching ||
-			mCursorObject->mCursorType != CursorType::CURSOR_TYPE_NORMAL)
+			(!aAllowAnyCursor && mCursorObject->mCursorType != CursorType::CURSOR_TYPE_NORMAL))
 		{
 			mCamSinglePanCandidate = false;
 			mCamSinglePanning = false;
+			mCamMousePanButton = 0;
 			return;
 		}
 
@@ -3688,7 +3723,8 @@ void Board::MouseDrag(int x, int y)
 		{
 			const int aDx = x - mCamPanDownX;
 			const int aDy = y - mCamPanDownY;
-			if (aDx * aDx + aDy * aDy < 100) // 10 logical px deadzone
+			const int aDeadzoneSq = (mCamMousePanButton != 0) ? 16 : 100; // 4px for desktop mouse, 10px for touch
+			if (aDx * aDx + aDy * aDy < aDeadzoneSq)
 			{
 				return;
 			}
@@ -5186,6 +5222,7 @@ void Board::MouseDown(int x, int y, int theClickCount)
 	mTouchDragLeftSource = false;
 	mCamSinglePanCandidate = false;
 	mCamSinglePanning = false;
+	mCamMousePanButton = 0;
 	mCamVelX = 0.0f;
 	mCamVelY = 0.0f;
 	mTouchDownX = x;
@@ -5199,14 +5236,46 @@ void Board::MouseDown(int x, int y, int theClickCount)
 	if (mTimeStopCounter > 0)
 		return;
 
-	HitResult aHitResult;
-	MouseHitTest(x, y, &aHitResult);
-	if (mChallenge->MouseDown(x, y, theClickCount, &aHitResult))
-		return;
+	if (CanUseFreeCamera() && IsFreeCameraZoomed())
+	{
+		// Middle mouse button drags camera at any time (even while holding a plant or shovel)
+		if (theClickCount == 3)
+		{
+			mCamMousePanButton = 3;
+			mCamSinglePanCandidate = true;
+			mCamSinglePanning = true;
+			mCamPanDownX = x;
+			mCamPanDownY = y;
+			mCamPanLastX = x;
+			mCamPanLastY = y;
+			mCamPanLastTimeNS = SDL_GetTicksNS();
+			return;
+		}
+		// Right mouse button drags camera only when cursor is empty; holding plant/shovel preserves vanilla right-click cancel
+		if (theClickCount < 0 &&
+			mCursorObject->mCursorType == CursorType::CURSOR_TYPE_NORMAL &&
+			!IsPointInTopHUD(x, y))
+		{
+			mCamMousePanButton = -1;
+			mCamSinglePanCandidate = true;
+			mCamSinglePanning = false;
+			mCamPanDownX = x;
+			mCamPanDownY = y;
+			mCamPanLastX = x;
+			mCamPanLastY = y;
+			mCamPanLastTimeNS = SDL_GetTicksNS();
+			return;
+		}
+	}
 
 	int aWorldX = x;
 	int aWorldY = y;
 	ScreenToWorld(x, y, aWorldX, aWorldY);
+
+	HitResult aHitResult;
+	MouseHitTest(x, y, &aHitResult);
+	if (mChallenge->MouseDown(aWorldX, aWorldY, theClickCount, &aHitResult))
+		return;
 
 	bool aOverBoardUIButton = false;
 	if (mMenuButton->IsMouseOver() && CanInteractWithBoardButtons() && theClickCount > 0)
@@ -5511,6 +5580,7 @@ void Board::MouseUp(int x, int y, int theClickCount)
 	{
 		mCamSinglePanning = false;
 		mCamSinglePanCandidate = false;
+		mCamMousePanButton = 0;
 		const uint64_t aNowNS = SDL_GetTicksNS();
 		if (aNowNS >= mCamPanLastTimeNS && (aNowNS - mCamPanLastTimeNS) > 80000000ULL)
 		{
@@ -5527,6 +5597,7 @@ void Board::MouseUp(int x, int y, int theClickCount)
 		return;
 	}
 	mCamSinglePanCandidate = false;
+	mCamMousePanButton = 0;
 
 	TouchDragMode aDragMode = mTouchDragMode;
 	bool aWasDragged = mTouchDragMoved;
@@ -9413,6 +9484,12 @@ void Board::DoTypingCheck(KeyCode theKey)
 void Board::KeyDown(KeyCode theKey)
 {
 	DoTypingCheck(theKey);
+
+	if (theKey == static_cast<KeyCode>('R') && CanUseFreeCamera() && IsFreeCameraZoomed())
+	{
+		StartFreeCameraReset();
+		return;
+	}
 
 	if (mApp->mGameScene == GameScenes::SCENE_LEVEL_INTRO &&
 		mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN &&

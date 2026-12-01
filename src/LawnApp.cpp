@@ -1880,6 +1880,42 @@ void LawnApp::OnCancelActiveSingleTouch()
 		mBoard->CancelActiveTouchForPinch();
 }
 
+bool LawnApp::OnMouseWheelZoom(float theWheelY, int theLogicalX, int theLogicalY)
+{
+	if (mModMenu && mModMenu->IsExpanded())
+		return false;
+
+	if (mBoard != nullptr && mBoard->CanUseFreeCamera())
+	{
+		mBoard->OnFreeCameraMouseWheel(theWheelY, theLogicalX, theLogicalY);
+		return true;
+	}
+	return false;
+}
+
+void LawnApp::OnMiddleButtonDoubleClick()
+{
+	if (mModMenu && mModMenu->IsExpanded())
+		return;
+
+	if (mBoard != nullptr && mBoard->CanUseFreeCamera())
+	{
+		mBoard->OnFreeCameraTwoFingerDoubleTap();
+	}
+}
+
+bool LawnApp::OnToggleModMenuHotkey()
+{
+#if !PVZP_TARGET_IOS
+	if (mModMenu && mLoadingThreadCompleted)
+	{
+		mModMenu->ToggleFromHotkey();
+		return true;
+	}
+#endif
+	return false;
+}
+
 
 void LawnApp::ButtonPress(int) {}
 void LawnApp::ButtonDownTick(int) {}
