@@ -520,6 +520,7 @@ public:
 	int								mTouchDragX = 0;
 	int								mTouchDragY = 0;
 	bool							mTouchDragMoved = false;
+	bool							mTouchDragLeftSource = false;
 
 	bool							IsTouchDraggingPlantOrShovel() const;
 	void							ApplyTouchDragOffset(int& theX, int& theY) const;

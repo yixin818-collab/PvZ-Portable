@@ -256,6 +256,7 @@ elseif (IOS)
 	enable_language(OBJCXX)
 	target_sources(pvz-portable PRIVATE
 		${CMAKE_CURRENT_SOURCE_DIR}/src/SexyAppFramework/platform/ios/IOSHaptics.mm
+		${CMAKE_CURRENT_SOURCE_DIR}/src/SexyAppFramework/platform/ios/IOSModMenu.mm
 	)
 	set_target_properties(pvz-portable PROPERTIES
 		OBJCXX_STANDARD 20
@@ -263,6 +264,7 @@ elseif (IOS)
 	)
 	set_source_files_properties(
 		${CMAKE_CURRENT_SOURCE_DIR}/src/SexyAppFramework/platform/ios/IOSHaptics.mm
+		${CMAKE_CURRENT_SOURCE_DIR}/src/SexyAppFramework/platform/ios/IOSModMenu.mm
 		PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
 	)
 	target_link_libraries(pvz-portable PRIVATE

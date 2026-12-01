@@ -54,6 +54,9 @@ void SexyAppBase::MakeWindow()
 #else
 		SDL_SetHint("SDL_IOS_HIDE_HOME_INDICATOR", "1");
 #endif
+		// Use SDL_EVENT_FINGER_* as the single authoritative touch event source on iOS to avoid duplicate mouse/touch conflicts.
+		SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+		SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
 #endif
 
 		if (!SDL_Init(SDL_INIT_VIDEO))

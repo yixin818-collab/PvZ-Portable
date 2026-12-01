@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 
 #include "SexyAppBase.h"
 #include "graphics/DisplayLayout.h"
@@ -192,6 +193,125 @@ static void RemapWindowEventCoords(SexyAppBase* theApp, float theWinX, float the
 	theApp->mWidgetManager->RemapMouse(theOutX, theOutY);
 }
 
+#if PVZP_TARGET_IOS
+static void RemapFingerEventCoords(SexyAppBase* theApp, float theNormX, float theNormY, int& theOutX, int& theOutY)
+{
+	int aWinW = 0;
+	int aWinH = 0;
+	if (Sexy::IsImmersiveFullscreenEnabled())
+	{
+		const DisplayMetrics& aMetrics = Sexy::GetDisplayMetrics();
+		aWinW = aMetrics.mWindowWidth;
+		aWinH = aMetrics.mWindowHeight;
+	}
+	if ((aWinW <= 0 || aWinH <= 0) && theApp->mWindow)
+	{
+		SDL_GetWindowSize(theApp->mWindow.get(), &aWinW, &aWinH);
+	}
+
+	const float aWinX = theNormX * static_cast<float>(std::max(aWinW, 1));
+	const float aWinY = theNormY * static_cast<float>(std::max(aWinH, 1));
+	RemapWindowEventCoords(theApp, aWinX, aWinY, theOutX, theOutY);
+}
+#endif
+
+namespace
+{
+	enum class QueuedPointerKind
+	{
+		DOWN,
+		MOVE,
+		UP
+	};
+
+	struct QueuedPointerEvent
+	{
+		QueuedPointerKind mKind = QueuedPointerKind::MOVE;
+		int mX = 0;
+		int mY = 0;
+		int mBtn = 1;
+		bool mIsTouch = false;
+	};
+
+	std::deque<QueuedPointerEvent> gPendingPointerEvents;
+	bool gHoldUntilNextLogicTick = false;
+	uint32_t gLastDownUpdateCount = 0;
+	uint64_t gLastDownTimeNS = 0;
+
+#if PVZP_TARGET_IOS
+	bool gHasActiveFinger = false;
+	SDL_FingerID gActiveFingerId = 0;
+	int gLastActiveFingerX = 0;
+	int gLastActiveFingerY = 0;
+#endif
+
+	bool CanFlushDeferredPointerEvents(SexyAppBase* theApp)
+	{
+		if (!gHoldUntilNextLogicTick)
+			return true;
+
+		// Ensure Down has been observed by at least one 100Hz logic tick (with a 15ms/paused safety valve).
+		const uint64_t aNowNS = SDL_GetTicksNS();
+		if (theApp->mUpdateCount != gLastDownUpdateCount ||
+			theApp->mPaused ||
+			(aNowNS >= gLastDownTimeNS && (aNowNS - gLastDownTimeNS) >= 15000000ULL))
+		{
+			gHoldUntilNextLogicTick = false;
+			return true;
+		}
+		return false;
+	}
+
+	void DispatchPointerEventNow(SexyAppBase* theApp, const QueuedPointerEvent& theEv)
+	{
+		if (!theApp->mMouseIn)
+			theApp->mMouseIn = true;
+
+		theApp->mIsTouchInput = theEv.mIsTouch;
+		theApp->mLastUserInputTick = theApp->mLastTimerTime;
+
+		switch (theEv.mKind)
+		{
+			case QueuedPointerKind::MOVE:
+				theApp->mWidgetManager->MouseMove(theEv.mX, theEv.mY);
+				break;
+
+			case QueuedPointerKind::DOWN:
+				theApp->mWidgetManager->MouseMove(theEv.mX, theEv.mY);
+				theApp->mWidgetManager->MouseDown(theEv.mX, theEv.mY, theEv.mBtn);
+				gHoldUntilNextLogicTick = true;
+				gLastDownUpdateCount = theApp->mUpdateCount;
+				gLastDownTimeNS = SDL_GetTicksNS();
+				break;
+
+			case QueuedPointerKind::UP:
+				// Do not invoke MouseMove before MouseUp: when mDownButtons != 0, MouseMove routes to MouseDrag
+				// and could spuriously cross the drag deadzone on finger lift.
+				theApp->mWidgetManager->MouseUp(theEv.mX, theEv.mY, theEv.mBtn);
+				break;
+		}
+	}
+
+	// Returns true if ProcessDeferredMessages should yield immediately so UPDATESTATE_PROCESS_1 runs a logic tick.
+	bool EnqueueOrDispatchPointerEvent(SexyAppBase* theApp, const QueuedPointerEvent& theEv)
+	{
+		if (!gPendingPointerEvents.empty())
+		{
+			gPendingPointerEvents.push_back(theEv);
+			return !CanFlushDeferredPointerEvents(theApp);
+		}
+
+		if (theEv.mKind == QueuedPointerKind::UP && !CanFlushDeferredPointerEvents(theApp))
+		{
+			gPendingPointerEvents.push_back(theEv);
+			return true;
+		}
+
+		DispatchPointerEventNow(theApp, theEv);
+		return (theEv.mKind == QueuedPointerKind::DOWN);
+	}
+}
+
 // Map SDL_Keycode to internal KeyCode (Windows VK-compatible).
 static KeyCode SDLKeyToKeyCode(SDL_Keycode theSDLKey)
 {
@@ -348,6 +468,10 @@ static bool SDLSynthesizeAsciiCharFromKeyDown(const SDL_KeyboardEvent& theEvent,
 
 void SexyAppBase::InitInput()
 {
+#if PVZP_TARGET_IOS
+	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+	SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+#endif
 	SDL_Init(SDL_INIT_EVENTS);
 }
 
@@ -613,6 +737,24 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 	}
 #endif
 
+	if (!mPlayingDemoBuffer && !gPendingPointerEvents.empty())
+	{
+		if (!CanFlushDeferredPointerEvents(this))
+		{
+			// Yield back to UPDATESTATE_PROCESS_1 so at least one 100Hz logic tick observes the Down state.
+			return false;
+		}
+
+		QueuedPointerEvent aNext = gPendingPointerEvents.front();
+		gPendingPointerEvents.pop_front();
+		DispatchPointerEventNow(this, aNext);
+		if (aNext.mKind == QueuedPointerKind::DOWN)
+		{
+			return false;
+		}
+		return !gPendingPointerEvents.empty() || SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+	}
+
 	SDL_Event event;
 	if (SDL_PollEvent(&event))
 	{
@@ -641,6 +783,8 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 			return SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
 		}
 
+		bool aShouldYieldForLogicTick = false;
+
 		switch(event.type)
 		{
 			case SDL_EVENT_QUIT:
@@ -650,6 +794,13 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 
 			case SDL_EVENT_WILL_ENTER_BACKGROUND:
 				mMinimized = true;
+#if PVZP_TARGET_IOS
+				if (gHasActiveFinger)
+				{
+					gHasActiveFinger = false;
+					EnqueueOrDispatchPointerEvent(this, QueuedPointerEvent{ QueuedPointerKind::UP, gLastActiveFingerX, gLastActiveFingerY, 1, true });
+				}
+#endif
 				RehupFocus();
 				break;
 
@@ -681,6 +832,13 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 			case SDL_EVENT_WINDOW_FOCUS_GAINED:
 			case SDL_EVENT_WINDOW_FOCUS_LOST:
 				mActive = event.type == SDL_EVENT_WINDOW_FOCUS_GAINED;
+#if PVZP_TARGET_IOS
+				if (!mActive && gHasActiveFinger)
+				{
+					gHasActiveFinger = false;
+					EnqueueOrDispatchPointerEvent(this, QueuedPointerEvent{ QueuedPointerKind::UP, gLastActiveFingerX, gLastActiveFingerY, 1, true });
+				}
+#endif
 				RehupFocus();
 				break;
 
@@ -711,35 +869,78 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 				mWidgetManager->MouseWheel(event.wheel.integer_y);
 				break;
 
-			case SDL_EVENT_MOUSE_MOTION:
+#if PVZP_TARGET_IOS
+			case SDL_EVENT_FINGER_DOWN:
 			{
-				if (!mMouseIn)
-					mMouseIn = true;
-
-				mIsTouchInput = (event.motion.which == SDL_TOUCH_MOUSEID);
+				if (gHasActiveFinger)
+					break; // Ignore secondary/palm touches while primary finger is active
 
 				int x = 0, y = 0;
+				RemapFingerEventCoords(this, event.tfinger.x, event.tfinger.y, x, y);
+				gHasActiveFinger = true;
+				gActiveFingerId = event.tfinger.fingerID;
+				gLastActiveFingerX = x;
+				gLastActiveFingerY = y;
+
+				aShouldYieldForLogicTick = EnqueueOrDispatchPointerEvent(
+					this, QueuedPointerEvent{ QueuedPointerKind::DOWN, x, y, 1, true });
+				break;
+			}
+
+			case SDL_EVENT_FINGER_MOTION:
+			{
+				if (!gHasActiveFinger || event.tfinger.fingerID != gActiveFingerId)
+					break;
+
+				int x = 0, y = 0;
+				RemapFingerEventCoords(this, event.tfinger.x, event.tfinger.y, x, y);
+				gLastActiveFingerX = x;
+				gLastActiveFingerY = y;
+
+				aShouldYieldForLogicTick = EnqueueOrDispatchPointerEvent(
+					this, QueuedPointerEvent{ QueuedPointerKind::MOVE, x, y, 1, true });
+				break;
+			}
+
+			case SDL_EVENT_FINGER_UP:
+			case SDL_EVENT_FINGER_CANCELED:
+			{
+				if (!gHasActiveFinger || event.tfinger.fingerID != gActiveFingerId)
+					break;
+
+				int x = 0, y = 0;
+				RemapFingerEventCoords(this, event.tfinger.x, event.tfinger.y, x, y);
+				gHasActiveFinger = false;
+				gLastActiveFingerX = x;
+				gLastActiveFingerY = y;
+
+				aShouldYieldForLogicTick = EnqueueOrDispatchPointerEvent(
+					this, QueuedPointerEvent{ QueuedPointerKind::UP, x, y, 1, true });
+				break;
+			}
+#endif
+
+			case SDL_EVENT_MOUSE_MOTION:
+			{
+#if PVZP_TARGET_IOS
+				if (event.motion.which == SDL_TOUCH_MOUSEID)
+					break;
+#endif
+				int x = 0, y = 0;
 				RemapWindowEventCoords(this, event.motion.x, event.motion.y, x, y);
-
-				mLastUserInputTick = mLastTimerTime;
-
-				mWidgetManager->MouseMove(x, y);
+				aShouldYieldForLogicTick = EnqueueOrDispatchPointerEvent(
+					this, QueuedPointerEvent{ QueuedPointerKind::MOVE, x, y, 1, event.motion.which == SDL_TOUCH_MOUSEID });
 				break;
 			}
 
 			case SDL_EVENT_MOUSE_BUTTON_DOWN:
 			{
-				if (!mMouseIn)
-					mMouseIn = true;
-
-				mIsTouchInput = (event.button.which == SDL_TOUCH_MOUSEID);
-
+#if PVZP_TARGET_IOS
+				if (event.button.which == SDL_TOUCH_MOUSEID)
+					break;
+#endif
 				int x = 0, y = 0;
 				RemapWindowEventCoords(this, event.button.x, event.button.y, x, y);
-
-				mLastUserInputTick = mLastTimerTime;
-
-				mWidgetManager->MouseMove(x, y);
 				int btn =
 					(event.button.button == SDL_BUTTON_LEFT) ? 1 :
 					(event.button.button == SDL_BUTTON_RIGHT) ? -1 :
@@ -747,29 +948,26 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 				if (event.button.clicks == 2)
 					btn = (event.button.button == SDL_BUTTON_LEFT) ? 2 : -2;
 
-				mWidgetManager->MouseDown(x, y, btn);
+				aShouldYieldForLogicTick = EnqueueOrDispatchPointerEvent(
+					this, QueuedPointerEvent{ QueuedPointerKind::DOWN, x, y, btn, event.button.which == SDL_TOUCH_MOUSEID });
 				break;
 			}
 
 			case SDL_EVENT_MOUSE_BUTTON_UP:
 			{
-				if (!mMouseIn)
-					mMouseIn = true;
-
-				mIsTouchInput = (event.button.which == SDL_TOUCH_MOUSEID);
-
+#if PVZP_TARGET_IOS
+				if (event.button.which == SDL_TOUCH_MOUSEID)
+					break;
+#endif
 				int x = 0, y = 0;
 				RemapWindowEventCoords(this, event.button.x, event.button.y, x, y);
-
-				mLastUserInputTick = mLastTimerTime;
-
-				mWidgetManager->MouseMove(x, y);
 				int btn =
 					(event.button.button == SDL_BUTTON_LEFT) ? 1 :
 					(event.button.button == SDL_BUTTON_RIGHT) ? -1 :
 					3;
 
-				mWidgetManager->MouseUp(x, y, btn);
+				aShouldYieldForLogicTick = EnqueueOrDispatchPointerEvent(
+					this, QueuedPointerEvent{ QueuedPointerKind::UP, x, y, btn, event.button.which == SDL_TOUCH_MOUSEID });
 				break;
 			}
 
@@ -805,7 +1003,12 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 				mWidgetManager->KeyText(std::string_view(event.text.text));
 				break;
 		}
+
+		if (aShouldYieldForLogicTick)
+		{
+			return false;
+		}
 	}
 
-	return SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+	return !gPendingPointerEvents.empty() || SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
 }

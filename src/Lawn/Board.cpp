@@ -65,8 +65,8 @@
 
 constexpr const int ZOMBIE_COUNTDOWN_FIRST_WAVE = 1800;
 constexpr const int ZOMBIE_COUNTDOWN = 2500;
-constexpr const int TOUCH_DRAG_THRESHOLD = 14;
-constexpr const int TOUCH_DRAG_OFFSET_Y = 35;
+constexpr const int TOUCH_DRAG_THRESHOLD = 15;
+constexpr const int TOUCH_DRAG_OFFSET_Y = 30;
 constexpr const int ZOMBIE_COUNTDOWN_RANGE = 600;
 constexpr const int ZOMBIE_COUNTDOWN_BEFORE_FLAG = 4500;
 constexpr const int ZOMBIE_COUNTDOWN_BEFORE_REPICK = 5499;
@@ -3037,7 +3037,9 @@ void Board::UpdateCursor(const HitResult* theHitResult)
 
 bool Board::IsTouchDraggingPlantOrShovel() const
 {
-	if (!mTouchDragMoved || mCursorObject == nullptr)
+	// Strictly activate finger-occlusion offset ONLY when actively dragging a plant/shovel onto the lawn.
+	// Normal taps on sun, coins, cards, shovel, plants, and UI buttons never receive any offset.
+	if (!mTouchDragMoved || !mTouchDragLeftSource || mCursorObject == nullptr)
 		return false;
 
 	if (mTouchDragMode == TouchDragMode::PLANT)
@@ -3166,12 +3168,20 @@ void Board::MouseDrag(int x, int y)
 	mTouchDragX = x;
 	mTouchDragY = y;
 
-	int aDx = x - mTouchDownX;
-	int aDy = y - mTouchDownY;
-	if (!mTouchDragMoved && (aDx * aDx + aDy * aDy >= TOUCH_DRAG_THRESHOLD * TOUCH_DRAG_THRESHOLD))
+	// Enforce a strict movement deadzone (15 logical px) before entering drag mode so normal taps
+	// with slight finger jitter never trigger drag previews, offsets, or accidental cancellation.
+	if (!mTouchDragMoved)
 	{
+		int aDx = x - mTouchDownX;
+		int aDy = y - mTouchDownY;
+		if (aDx * aDx + aDy * aDy < TOUCH_DRAG_THRESHOLD * TOUCH_DRAG_THRESHOLD)
+		{
+			return;
+		}
 		mTouchDragMoved = true;
 	}
+
+	const bool aInTopBar = (mSeedBank && y < mSeedBank->mY + mSeedBank->mHeight) || GetShovelButtonRect().Contains(x, y);
 
 	if (mTouchDragMode == TouchDragMode::PLANT)
 	{
@@ -3179,7 +3189,12 @@ void Board::MouseDrag(int x, int y)
 		{
 			mTouchDragMode = TouchDragMode::NONE;
 			mTouchDragMoved = false;
+			mTouchDragLeftSource = false;
 			return;
+		}
+		if (!aInTopBar)
+		{
+			mTouchDragLeftSource = true;
 		}
 		mCursorObject->Update();
 		mCursorPreview->Update();
@@ -3191,7 +3206,12 @@ void Board::MouseDrag(int x, int y)
 		{
 			mTouchDragMode = TouchDragMode::NONE;
 			mTouchDragMoved = false;
+			mTouchDragLeftSource = false;
 			return;
+		}
+		if (!aInTopBar)
+		{
+			mTouchDragLeftSource = true;
 		}
 		mCursorObject->Update();
 		UpdateMousePosition();
@@ -4578,6 +4598,7 @@ void Board::MouseDown(int x, int y, int theClickCount)
 {
 	mTouchDragMode = TouchDragMode::NONE;
 	mTouchDragMoved = false;
+	mTouchDragLeftSource = false;
 	mTouchDownX = x;
 	mTouchDownY = y;
 	mTouchDragX = x;
@@ -4756,6 +4777,7 @@ void Board::ClearCursor()
 {
 	mTouchDragMode = TouchDragMode::NONE;
 	mTouchDragMoved = false;
+	mTouchDragLeftSource = false;
 
 	if (mAdvice->mDuration > 0)
 	{
@@ -4845,26 +4867,33 @@ void Board::MouseUp(int x, int y, int theClickCount)
 
 	TouchDragMode aDragMode = mTouchDragMode;
 	bool aWasDragged = mTouchDragMoved;
+	bool aLeftSource = mTouchDragLeftSource;
 	mTouchDragMode = TouchDragMode::NONE;
 	mTouchDragMoved = false;
+	mTouchDragLeftSource = false;
 
 	if (aWasDragged && theClickCount > 0 && !mPaused && mApp->mGameScene == GameScenes::SCENE_PLAYING)
 	{
 		if (aDragMode == TouchDragMode::PLANT && IsPlantInCursor())
 		{
 			mIgnoreMouseUp = false;
-			int aDropX = x;
-			int aDropY = y - TOUCH_DRAG_OFFSET_Y;
 
 			bool aInSeedBankOrTop = (mSeedBank && y < mSeedBank->mY + mSeedBank->mHeight) || GetShovelButtonRect().Contains(x, y);
 			if (aInSeedBankOrTop)
 			{
-				RefreshSeedPacketFromCursor();
-				mApp->PlayFoley(FoleyType::FOLEY_DROP);
+				// If finger never left the SeedBank/top bar, treat slight jitter as a normal tap-to-select (keep card held).
+				if (aLeftSource)
+				{
+					RefreshSeedPacketFromCursor();
+					mApp->PlayFoley(FoleyType::FOLEY_DROP);
+				}
 				UpdateCursor();
 				MarkDirty();
 				return;
 			}
+
+			int aDropX = x;
+			int aDropY = y - TOUCH_DRAG_OFFSET_Y;
 
 			if (mApp->IsIZombieLevel())
 			{
@@ -4905,17 +4934,20 @@ void Board::MouseUp(int x, int y, int theClickCount)
 		else if (aDragMode == TouchDragMode::SHOVEL && mCursorObject->mCursorType == CursorType::CURSOR_TYPE_SHOVEL)
 		{
 			mIgnoreMouseUp = false;
-			int aDropX = x;
-			int aDropY = y - TOUCH_DRAG_OFFSET_Y;
 
 			bool aInCancelArea = (mSeedBank && y < mSeedBank->mY + mSeedBank->mHeight) || GetShovelButtonRect().Contains(x, y);
 			if (aInCancelArea)
 			{
-				ClearCursor();
-				mApp->PlayFoley(FoleyType::FOLEY_DROP);
+				if (aLeftSource)
+				{
+					ClearCursor();
+					mApp->PlayFoley(FoleyType::FOLEY_DROP);
+				}
 			}
 			else
 			{
+				int aDropX = x;
+				int aDropY = y - TOUCH_DRAG_OFFSET_Y;
 				MouseDownWithTool(aDropX, aDropY, 1, CursorType::CURSOR_TYPE_SHOVEL);
 			}
 			UpdateCursor();
@@ -4994,6 +5026,12 @@ void Board::Pause(bool thePause)
 		return;
 
 	mPaused = thePause;
+	if (thePause)
+	{
+		mTouchDragMode = TouchDragMode::NONE;
+		mTouchDragMoved = false;
+		mTouchDragLeftSource = false;
+	}
 	if (thePause && mApp->mPlayerInfo->mCoins > 0)
 	{
 		ShowCoinBank();
