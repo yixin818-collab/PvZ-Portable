@@ -27,10 +27,16 @@
 
 #if defined(__APPLE__) && TARGET_OS_IOS
 
+#include "Resources.h"
+#include "SexyAppBase.h"
+#include "graphics/MemoryImage.h"
+
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <CoreGraphics/CoreGraphics.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 namespace
 {
@@ -87,7 +93,418 @@ float SegmentIndexToSpeed(NSInteger theIndex)
 	}
 }
 
+UIImage* CreateUIImageFromSexyImage(Sexy::Image* theImage)
+{
+	if (theImage == nullptr || theImage->mWidth <= 0 || theImage->mHeight <= 0)
+		return nil;
+
+	Sexy::MemoryImage* aMemImage = dynamic_cast<Sexy::MemoryImage*>(theImage);
+	if (aMemImage == nullptr)
+		return nil;
+
+	const int aWidth = aMemImage->mWidth;
+	const int aHeight = aMemImage->mHeight;
+	if (aWidth <= 0 || aHeight <= 0 || aWidth > 4096 || aHeight > 4096)
+		return nil;
+
+	// Prefer direct non-mutating reads from mBits or palletized table first;
+	// only fall back to GetBits() if pixels were previously purged.
+	const bool aWasPurged = (aMemImage->mBits == nullptr && aMemImage->mPurgeBits);
+	const uint32_t* aDirectBits = aMemImage->mBits.get();
+	const uint32_t* aColorTable = aMemImage->mColorTable.get();
+	const uint8_t* aColorIndices = aMemImage->mColorIndices.get();
+
+	if (aDirectBits == nullptr && (aColorTable == nullptr || aColorIndices == nullptr))
+	{
+		aDirectBits = aMemImage->GetBits();
+	}
+
+	if (aDirectBits == nullptr && (aColorTable == nullptr || aColorIndices == nullptr))
+		return nil;
+
+	CGColorSpaceRef aColorSpace = CGColorSpaceCreateDeviceRGB();
+	if (aColorSpace == nullptr)
+		return nil;
+
+	const CGBitmapInfo aBitmapInfo = static_cast<CGBitmapInfo>(
+		static_cast<uint32_t>(kCGImageAlphaPremultipliedLast) |
+		static_cast<uint32_t>(kCGBitmapByteOrder32Big));
+	CGContextRef aCtx = CGBitmapContextCreate(
+		nullptr,
+		static_cast<size_t>(aWidth),
+		static_cast<size_t>(aHeight),
+		8,
+		static_cast<size_t>(aWidth) * 4,
+		aColorSpace,
+		aBitmapInfo);
+	CGColorSpaceRelease(aColorSpace);
+
+	if (aCtx == nullptr)
+		return nil;
+
+	uint8_t* aDstBase = static_cast<uint8_t*>(CGBitmapContextGetData(aCtx));
+	const size_t aDstBytesPerRow = CGBitmapContextGetBytesPerRow(aCtx);
+	if (aDstBase == nullptr)
+	{
+		CGContextRelease(aCtx);
+		return nil;
+	}
+
+	bool aHasVisiblePixel = false;
+	for (int y = 0; y < aHeight; ++y)
+	{
+		uint8_t* aDstRow = aDstBase + static_cast<size_t>(y) * aDstBytesPerRow;
+		const size_t aRowOffset = static_cast<size_t>(y) * static_cast<size_t>(aWidth);
+		for (int x = 0; x < aWidth; ++x)
+		{
+			const size_t aIdx = aRowOffset + static_cast<size_t>(x);
+			const uint32_t aArgb = (aDirectBits != nullptr)
+				? aDirectBits[aIdx]
+				: aColorTable[aColorIndices[aIdx]];
+
+			const uint32_t a = (aArgb >> 24) & 0xFFu;
+			const uint32_t r = (aArgb >> 16) & 0xFFu;
+			const uint32_t g = (aArgb >> 8) & 0xFFu;
+			const uint32_t b = aArgb & 0xFFu;
+
+			if (a > 0)
+			{
+				aHasVisiblePixel = true;
+			}
+
+			aDstRow[x * 4 + 0] = static_cast<uint8_t>((r * a + 127u) / 255u);
+			aDstRow[x * 4 + 1] = static_cast<uint8_t>((g * a + 127u) / 255u);
+			aDstRow[x * 4 + 2] = static_cast<uint8_t>((b * a + 127u) / 255u);
+			aDstRow[x * 4 + 3] = static_cast<uint8_t>(a);
+		}
+	}
+
+	if (aWasPurged && aMemImage->mRenderData != nullptr)
+	{
+		aMemImage->PurgeBits();
+	}
+
+	if (!aHasVisiblePixel)
+	{
+		CGContextRelease(aCtx);
+		return nil;
+	}
+
+	CGImageRef aCGImage = CGBitmapContextCreateImage(aCtx);
+	CGContextRelease(aCtx);
+	if (aCGImage == nullptr)
+		return nil;
+
+	UIImage* aImage = [UIImage imageWithCGImage:aCGImage scale:1.0 orientation:UIImageOrientationUp];
+	CGImageRelease(aCGImage);
+	return aImage;
+}
+
+UIImage* RenderStoneThreeSliceImage(
+	UIImage* theLeft,
+	UIImage* theMiddle,
+	UIImage* theRight,
+	CGSize theSize,
+	CGFloat theScale)
+{
+	if (theLeft == nil || theMiddle == nil || theRight == nil)
+		return nil;
+	if (theSize.width < 4.0 || theSize.height < 4.0)
+		return nil;
+
+	const CGFloat aScale = (theScale > 0.0) ? theScale : 2.0;
+	const CGFloat aTargetW = theSize.width;
+	const CGFloat aTargetH = theSize.height;
+
+	const CGSize aLeftSrc = theLeft.size;
+	const CGSize aMidSrc = theMiddle.size;
+	const CGSize aRightSrc = theRight.size;
+	if (aLeftSrc.width <= 0.0 || aLeftSrc.height <= 0.0 ||
+		aMidSrc.width <= 0.0 || aMidSrc.height <= 0.0 ||
+		aRightSrc.width <= 0.0 || aRightSrc.height <= 0.0)
+	{
+		return nil;
+	}
+
+	// Match DrawStoneButton's 3-slice stone layout while preserving end-cap proportions.
+	CGFloat aCapL = aLeftSrc.width * (aTargetH / aLeftSrc.height);
+	CGFloat aCapR = aRightSrc.width * (aTargetH / aRightSrc.height);
+	const CGFloat aMaxCaps = aTargetW * 0.82;
+	if ((aCapL + aCapR) > aMaxCaps && (aCapL + aCapR) > 0.0)
+	{
+		const CGFloat aRatio = aMaxCaps / (aCapL + aCapR);
+		aCapL *= aRatio;
+		aCapR *= aRatio;
+	}
+
+	// Snap slice seams to physical pixel boundaries to avoid hairline gaps.
+	aCapL = std::round(aCapL * aScale) / aScale;
+	aCapR = std::round(aCapR * aScale) / aScale;
+	const CGFloat aMidX = aCapL;
+	const CGFloat aMidW = MAX(0.0, aTargetW - aCapL - aCapR);
+	const CGFloat aRightX = aCapL + aMidW;
+
+	UIGraphicsImageRendererFormat* aFmt = [UIGraphicsImageRendererFormat preferredFormat];
+	aFmt.scale = aScale;
+	aFmt.opaque = NO;
+
+	UIGraphicsImageRenderer* aRenderer = [[UIGraphicsImageRenderer alloc] initWithSize:theSize format:aFmt];
+	return [aRenderer imageWithActions:^(UIGraphicsImageRendererContext* ctx) {
+		CGContextRef aCG = ctx.CGContext;
+		CGContextSetInterpolationQuality(aCG, kCGInterpolationHigh);
+
+		[theLeft drawInRect:CGRectMake(0.0, 0.0, aCapL, aTargetH)];
+
+		if (aMidW > 0.0)
+		{
+			CGContextSaveGState(aCG);
+			CGContextClipToRect(aCG, CGRectMake(aMidX, 0.0, aMidW, aTargetH));
+
+			CGFloat aTileW = aMidSrc.width * (aTargetH / aMidSrc.height);
+			aTileW = MAX(1.0 / aScale, std::round(aTileW * aScale) / aScale);
+			for (CGFloat x = aMidX; x < aRightX; x += aTileW)
+			{
+				[theMiddle drawInRect:CGRectMake(x, 0.0, aTileW, aTargetH)];
+			}
+			CGContextRestoreGState(aCG);
+		}
+
+		[theRight drawInRect:CGRectMake(aRightX, 0.0, aCapR, aTargetH)];
+	}];
+}
+
+UIImage* RenderStoneFallbackImage(CGSize theSize, BOOL isHighlighted, CGFloat theScale)
+{
+	if (theSize.width < 4.0 || theSize.height < 4.0)
+		return nil;
+
+	const CGFloat aScale = (theScale > 0.0) ? theScale : 2.0;
+	UIGraphicsImageRendererFormat* aFmt = [UIGraphicsImageRendererFormat preferredFormat];
+	aFmt.scale = aScale;
+	aFmt.opaque = NO;
+
+	UIGraphicsImageRenderer* aRenderer = [[UIGraphicsImageRenderer alloc] initWithSize:theSize format:aFmt];
+	return [aRenderer imageWithActions:^(UIGraphicsImageRendererContext* ctx) {
+		CGContextRef aCG = ctx.CGContext;
+		const CGRect aOuterRect = CGRectInset(CGRectMake(0.0, 0.0, theSize.width, theSize.height), 0.75, 0.75);
+		const CGFloat aCornerRadius = 4.5;
+		UIBezierPath* aOuterPath = [UIBezierPath bezierPathWithRoundedRect:aOuterRect cornerRadius:aCornerRadius];
+
+		CGContextSaveGState(aCG);
+		[aOuterPath addClip];
+
+		// Carved slate stone gradient (raised normal vs sunken highlighted)
+		CGColorSpaceRef aColorSpace = CGColorSpaceCreateDeviceRGB();
+		if (aColorSpace != nullptr)
+		{
+			NSArray* aColors = isHighlighted
+				? @[
+					(id)[UIColor colorWithRed:0.26 green:0.28 blue:0.31 alpha:1.0].CGColor,
+					(id)[UIColor colorWithRed:0.34 green:0.36 blue:0.40 alpha:1.0].CGColor,
+					(id)[UIColor colorWithRed:0.41 green:0.44 blue:0.48 alpha:1.0].CGColor
+				]
+				: @[
+					(id)[UIColor colorWithRed:0.58 green:0.60 blue:0.64 alpha:1.0].CGColor,
+					(id)[UIColor colorWithRed:0.44 green:0.46 blue:0.50 alpha:1.0].CGColor,
+					(id)[UIColor colorWithRed:0.30 green:0.32 blue:0.36 alpha:1.0].CGColor
+				];
+			const CGFloat aLocs[3] = { 0.0, 0.52, 1.0 };
+			CGGradientRef aGrad = CGGradientCreateWithColors(aColorSpace, (__bridge CFArrayRef)aColors, aLocs);
+			if (aGrad != nullptr)
+			{
+				CGContextDrawLinearGradient(
+					aCG,
+					aGrad,
+					CGPointMake(0.0, CGRectGetMinY(aOuterRect)),
+					CGPointMake(0.0, CGRectGetMaxY(aOuterRect)),
+					0);
+				CGGradientRelease(aGrad);
+			}
+			CGColorSpaceRelease(aColorSpace);
+		}
+
+		// Subtle horizontal stone texture sheen
+		[[UIColor colorWithWhite:(isHighlighted ? 0.0 : 1.0) alpha:0.06] setFill];
+		CGContextFillRect(aCG, CGRectMake(aOuterRect.origin.x, aOuterRect.origin.y + 3.0, aOuterRect.size.width, aOuterRect.size.height * 0.34));
+
+		// Subtle carved 3-piece vertical seam notches near left & right caps
+		const CGFloat aSeamInset = MIN(12.0, aOuterRect.size.width * 0.18);
+		const CGFloat aSeamYs0 = CGRectGetMinY(aOuterRect) + 3.0;
+		const CGFloat aSeamYs1 = CGRectGetMaxY(aOuterRect) - 3.0;
+		CGContextSetLineWidth(aCG, 0.75);
+		[[UIColor colorWithWhite:0.0 alpha:0.18] setStroke];
+		CGContextMoveToPoint(aCG, CGRectGetMinX(aOuterRect) + aSeamInset, aSeamYs0);
+		CGContextAddLineToPoint(aCG, CGRectGetMinX(aOuterRect) + aSeamInset, aSeamYs1);
+		CGContextMoveToPoint(aCG, CGRectGetMaxX(aOuterRect) - aSeamInset, aSeamYs0);
+		CGContextAddLineToPoint(aCG, CGRectGetMaxX(aOuterRect) - aSeamInset, aSeamYs1);
+		CGContextStrokePath(aCG);
+
+		// Inner chiseled 3D bevels (top-left light & bottom-right shadow in normal; inverted when pressed)
+		const CGRect aBevelRect = CGRectInset(aOuterRect, 1.25, 1.25);
+		UIColor* aTopLeftColor = isHighlighted
+			? [UIColor colorWithRed:0.12 green:0.13 blue:0.16 alpha:0.88]
+			: [UIColor colorWithRed:0.78 green:0.80 blue:0.85 alpha:0.78];
+		UIColor* aBottomRightColor = isHighlighted
+			? [UIColor colorWithRed:0.56 green:0.59 blue:0.64 alpha:0.45]
+			: [UIColor colorWithRed:0.14 green:0.16 blue:0.19 alpha:0.88];
+
+		CGContextSetLineWidth(aCG, isHighlighted ? 1.75 : 1.35);
+		[aTopLeftColor setStroke];
+		CGContextMoveToPoint(aCG, CGRectGetMinX(aBevelRect), CGRectGetMaxY(aBevelRect) - 2.0);
+		CGContextAddLineToPoint(aCG, CGRectGetMinX(aBevelRect), CGRectGetMinY(aBevelRect) + 2.0);
+		CGContextAddLineToPoint(aCG, CGRectGetMaxX(aBevelRect) - 2.0, CGRectGetMinY(aBevelRect) + 2.0);
+		CGContextStrokePath(aCG);
+
+		CGContextSetLineWidth(aCG, isHighlighted ? 1.15 : 1.75);
+		[aBottomRightColor setStroke];
+		CGContextMoveToPoint(aCG, CGRectGetMaxX(aBevelRect), CGRectGetMinY(aBevelRect) + 2.0);
+		CGContextAddLineToPoint(aCG, CGRectGetMaxX(aBevelRect), CGRectGetMaxY(aBevelRect) - 1.5);
+		CGContextAddLineToPoint(aCG, CGRectGetMinX(aBevelRect) + 1.5, CGRectGetMaxY(aBevelRect) - 1.5);
+		CGContextStrokePath(aCG);
+
+		CGContextRestoreGState(aCG);
+
+		// Crisp dark outer carved stone rim
+		[[UIColor colorWithRed:0.09 green:0.10 blue:0.12 alpha:0.96] setStroke];
+		aOuterPath.lineWidth = 1.5;
+		[aOuterPath stroke];
+	}];
+}
+
+UIFont* ResolveStoneButtonFont(CGFloat thePointSize)
+{
+	NSArray<NSString*>* aPreferredFontNames = @[
+		@"DwarvenTodcraft",
+		@"DwarvenTodcraft-Bold",
+		@"BrianneTod",
+		@"AvenirNext-Heavy",
+		@"ArialRoundedMTBold"
+	];
+	for (NSString* aName in aPreferredFontNames)
+	{
+		UIFont* aFont = [UIFont fontWithName:aName size:thePointSize];
+		if (aFont != nil)
+			return aFont;
+	}
+
+	UIFont* aBase = [UIFont systemFontOfSize:thePointSize weight:UIFontWeightHeavy];
+	UIFontDescriptor* aRoundedDesc = [aBase.fontDescriptor fontDescriptorWithDesign:UIFontDescriptorSystemDesignRounded];
+	if (aRoundedDesc != nil)
+	{
+		return [UIFont fontWithDescriptor:aRoundedDesc size:thePointSize];
+	}
+	return aBase;
+}
+
+NSAttributedString* MakeStoneButtonTitle(NSString* theTitle, BOOL isHighlighted, BOOL hasActiveCheat)
+{
+	UIFont* aFont = ResolveStoneButtonFont(13.0);
+
+	// Match PvZ FONT_DWARVENTODCRAFT18GREENINSET (normal) & BRIGHTGREENINSET (highlighted)
+	UIColor* aFillColor = nil;
+	if (isHighlighted)
+	{
+		aFillColor = [UIColor colorWithRed:0.46 green:1.00 blue:0.38 alpha:1.0];
+	}
+	else if (hasActiveCheat)
+	{
+		aFillColor = [UIColor colorWithRed:0.34 green:0.98 blue:0.34 alpha:1.0];
+	}
+	else
+	{
+		aFillColor = [UIColor colorWithRed:0.22 green:0.89 blue:0.24 alpha:1.0];
+	}
+
+	UIColor* aStrokeColor = isHighlighted
+		? [UIColor colorWithRed:0.04 green:0.16 blue:0.04 alpha:1.0]
+		: [UIColor colorWithRed:0.03 green:0.12 blue:0.03 alpha:1.0];
+
+	NSShadow* aShadow = [[NSShadow alloc] init];
+	aShadow.shadowColor = [UIColor colorWithRed:0.02 green:0.08 blue:0.02 alpha:0.92];
+	aShadow.shadowOffset = isHighlighted ? CGSizeMake(0.0, 0.5) : CGSizeMake(0.0, 1.2);
+	aShadow.shadowBlurRadius = isHighlighted ? 0.8 : 1.2;
+
+	NSMutableParagraphStyle* aPara = [[NSMutableParagraphStyle alloc] init];
+	aPara.alignment = NSTextAlignmentCenter;
+	aPara.lineBreakMode = NSLineBreakByClipping;
+
+	NSDictionary<NSAttributedStringKey, id>* aAttrs = @{
+		NSFontAttributeName: aFont,
+		NSForegroundColorAttributeName: aFillColor,
+		NSStrokeColorAttributeName: aStrokeColor,
+		NSStrokeWidthAttributeName: @(-5.0),
+		NSShadowAttributeName: aShadow,
+		NSParagraphStyleAttributeName: aPara,
+	};
+
+	return [[NSAttributedString alloc] initWithString:(theTitle ?: @"") attributes:aAttrs];
+}
+
 } // namespace
+
+// ============================================================================
+// PvZ Stone Entry Button with authentic 1pt down-right press offset
+// ============================================================================
+@interface YXStoneEntryButton : UIButton
+
+@property (nonatomic, assign) UIEdgeInsets baseTitleInsets;
+@property (nonatomic, weak) UIView* statusDotView;
+@property (nonatomic, assign) CGPoint baseStatusDotCenter;
+
+@end
+
+@implementation YXStoneEntryButton
+
+- (void)setBaseTitleInsets:(UIEdgeInsets)baseTitleInsets
+{
+	if (!UIEdgeInsetsEqualToEdgeInsets(_baseTitleInsets, baseTitleInsets))
+	{
+		_baseTitleInsets = baseTitleInsets;
+		[self setNeedsLayout];
+	}
+}
+
+- (void)setBaseStatusDotCenter:(CGPoint)baseStatusDotCenter
+{
+	_baseStatusDotCenter = baseStatusDotCenter;
+	[self syncStatusDotPosition];
+}
+
+- (void)setHighlighted:(BOOL)highlighted
+{
+	BOOL aChanged = (self.isHighlighted != highlighted);
+	[super setHighlighted:highlighted];
+	if (aChanged)
+	{
+		[self syncStatusDotPosition];
+		[self setNeedsLayout];
+		[self layoutIfNeeded];
+	}
+}
+
+- (void)syncStatusDotPosition
+{
+	if (self.statusDotView == nil)
+		return;
+	CGFloat aDelta = self.isHighlighted ? 1.0 : 0.0;
+	self.statusDotView.center = CGPointMake(
+		self.baseStatusDotCenter.x + aDelta,
+		self.baseStatusDotCenter.y + aDelta);
+}
+
+- (CGRect)titleRectForContentRect:(CGRect)contentRect
+{
+	CGRect aInsetRect = UIEdgeInsetsInsetRect(contentRect, self.baseTitleInsets);
+	CGRect aRect = [super titleRectForContentRect:aInsetRect];
+	if (self.isHighlighted)
+	{
+		aRect.origin.x += 1.0;
+		aRect.origin.y += 1.0;
+	}
+	return aRect;
+}
+
+@end
 
 // ============================================================================
 // Liquid Glass Container View with strict touch pass-through when collapsed
@@ -96,10 +513,20 @@ float SegmentIndexToSpeed(NSInteger theIndex)
 
 @property (nonatomic, assign) BOOL expanded;
 @property (nonatomic, strong) UIView* pillShadowView;
-@property (nonatomic, strong) UIVisualEffectView* pillBlurView;
-@property (nonatomic, strong) CAGradientLayer* pillSheenLayer;
 @property (nonatomic, strong) UIView* pillStatusDot;
-@property (nonatomic, strong) UIButton* pillButton;
+@property (nonatomic, strong) YXStoneEntryButton* pillButton;
+
+@property (nonatomic, strong) UIImage* stoneLeftNormal;
+@property (nonatomic, strong) UIImage* stoneMiddleNormal;
+@property (nonatomic, strong) UIImage* stoneRightNormal;
+@property (nonatomic, strong) UIImage* stoneLeftDown;
+@property (nonatomic, strong) UIImage* stoneMiddleDown;
+@property (nonatomic, strong) UIImage* stoneRightDown;
+@property (nonatomic, assign) BOOL stoneTexturesLoaded;
+@property (nonatomic, assign) BOOL usingStoneTextures;
+@property (nonatomic, assign) CGSize cachedStoneBgSize;
+@property (nonatomic, assign) CGFloat cachedStoneBgScale;
+@property (nonatomic, strong) NSTimer* stoneTextureRefreshTimer;
 
 @property (nonatomic, strong) UIView* backdropView;
 @property (nonatomic, strong) UIView* cardShadowView;
@@ -126,11 +553,13 @@ float SegmentIndexToSpeed(NSInteger theIndex)
 
 @property (nonatomic, assign) BOOL hasCachedPillLayout;
 @property (nonatomic, assign) CGRect cachedPillFrame;
+@property (nonatomic, assign) BOOL hasAppliedActiveStyle;
 @property (nonatomic, assign) BOOL lastActiveCheat;
 @property (nonatomic, assign) BOOL lastBattleEnabled;
 
 - (void)applyState:(const IOSModMenu::State&)state;
 - (void)setExpandedState:(BOOL)expanded animated:(BOOL)animated notify:(BOOL)notify;
+- (void)invalidateTextureRefreshTimer;
 
 @end
 
@@ -161,6 +590,20 @@ namespace
 	return self;
 }
 
+- (void)dealloc
+{
+	[self invalidateTextureRefreshTimer];
+}
+
+- (void)invalidateTextureRefreshTimer
+{
+	if (self.stoneTextureRefreshTimer != nil)
+	{
+		[self.stoneTextureRefreshTimer invalidate];
+		self.stoneTextureRefreshTimer = nil;
+	}
+}
+
 #pragma mark - Strict Touch Pass-Through
 
 - (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event
@@ -175,7 +618,7 @@ namespace
 		return [super hitTest:point withEvent:event];
 	}
 
-	// Collapsed: ONLY allow touches inside the YXmod pill; everything else passes 100% through to SDL.
+	// Collapsed: ONLY allow touches inside the YXmod entry button; everything else passes 100% through to SDL.
 	if (!self.pillShadowView.hidden && self.pillShadowView.alpha >= 0.01)
 	{
 		CGPoint aLocal = [self convertPoint:point toView:self.pillShadowView];
@@ -209,62 +652,185 @@ namespace
 	return NO;
 }
 
-#pragma mark - Liquid Glass UI Construction
+#pragma mark - PvZ Stone Entry Button Construction & Texture Refresh
+
+- (BOOL)tryLoadStoneButtonTextures
+{
+	if (self.stoneTexturesLoaded)
+		return YES;
+
+	if (Sexy::gSexyAppBase == nullptr || !Sexy::gSexyAppBase->mLoadingThreadCompleted.load())
+		return NO;
+
+	if (Sexy::IMAGE_BUTTON_LEFT == nullptr ||
+		Sexy::IMAGE_BUTTON_MIDDLE == nullptr ||
+		Sexy::IMAGE_BUTTON_RIGHT == nullptr ||
+		Sexy::IMAGE_BUTTON_DOWN_LEFT == nullptr ||
+		Sexy::IMAGE_BUTTON_DOWN_MIDDLE == nullptr ||
+		Sexy::IMAGE_BUTTON_DOWN_RIGHT == nullptr)
+	{
+		return NO;
+	}
+
+	UIImage* aLeft = CreateUIImageFromSexyImage(Sexy::IMAGE_BUTTON_LEFT);
+	UIImage* aMid = CreateUIImageFromSexyImage(Sexy::IMAGE_BUTTON_MIDDLE);
+	UIImage* aRight = CreateUIImageFromSexyImage(Sexy::IMAGE_BUTTON_RIGHT);
+	UIImage* aDownLeft = CreateUIImageFromSexyImage(Sexy::IMAGE_BUTTON_DOWN_LEFT);
+	UIImage* aDownMid = CreateUIImageFromSexyImage(Sexy::IMAGE_BUTTON_DOWN_MIDDLE);
+	UIImage* aDownRight = CreateUIImageFromSexyImage(Sexy::IMAGE_BUTTON_DOWN_RIGHT);
+
+	if (aLeft == nil || aMid == nil || aRight == nil ||
+		aDownLeft == nil || aDownMid == nil || aDownRight == nil)
+	{
+		return NO;
+	}
+
+	self.stoneLeftNormal = aLeft;
+	self.stoneMiddleNormal = aMid;
+	self.stoneRightNormal = aRight;
+	self.stoneLeftDown = aDownLeft;
+	self.stoneMiddleDown = aDownMid;
+	self.stoneRightDown = aDownRight;
+	self.stoneTexturesLoaded = YES;
+	[self invalidateTextureRefreshTimer];
+	return YES;
+}
+
+- (void)scheduleStoneTextureRefreshIfNeeded
+{
+	if (self.stoneTexturesLoaded || self.stoneTextureRefreshTimer != nil)
+		return;
+
+	__weak YXModOverlayView* aWeakSelf = self;
+	self.stoneTextureRefreshTimer = [NSTimer scheduledTimerWithTimeInterval:0.25
+																	repeats:YES
+																	  block:^(NSTimer* timer) {
+		YXModOverlayView* aStrongSelf = aWeakSelf;
+		if (aStrongSelf == nil)
+		{
+			[timer invalidate];
+			return;
+		}
+		if ([aStrongSelf tryLoadStoneButtonTextures])
+		{
+			[aStrongSelf refreshStoneButtonBackgroundIfNeededForce:YES];
+		}
+	}];
+}
+
+- (void)refreshStoneButtonBackgroundIfNeededForce:(BOOL)force
+{
+	if (self.pillButton == nil)
+		return;
+
+	CGSize aSize = self.pillShadowView.bounds.size;
+	if (aSize.width < 4.0 || aSize.height < 4.0)
+		return;
+
+	CGFloat aScale = self.traitCollection.displayScale;
+	if (aScale <= 0.0)
+	{
+		aScale = 2.0;
+	}
+
+	BOOL aSizeChanged = (std::fabs(aSize.width - self.cachedStoneBgSize.width) > 0.25 ||
+		std::fabs(aSize.height - self.cachedStoneBgSize.height) > 0.25);
+	BOOL aScaleChanged = (std::fabs(aScale - self.cachedStoneBgScale) > 0.05);
+	BOOL aTextureStateChanged = (self.usingStoneTextures != self.stoneTexturesLoaded);
+
+	if (!force && !aSizeChanged && !aScaleChanged && !aTextureStateChanged)
+		return;
+
+	UIImage* aNormalBg = nil;
+	UIImage* aDownBg = nil;
+	BOOL aUsedTextures = NO;
+
+	if (self.stoneTexturesLoaded)
+	{
+		aNormalBg = RenderStoneThreeSliceImage(
+			self.stoneLeftNormal,
+			self.stoneMiddleNormal,
+			self.stoneRightNormal,
+			aSize,
+			aScale);
+		aDownBg = RenderStoneThreeSliceImage(
+			self.stoneLeftDown,
+			self.stoneMiddleDown,
+			self.stoneRightDown,
+			aSize,
+			aScale);
+		aUsedTextures = (aNormalBg != nil && aDownBg != nil);
+	}
+
+	if (!aUsedTextures)
+	{
+		aNormalBg = RenderStoneFallbackImage(aSize, NO, aScale);
+		aDownBg = RenderStoneFallbackImage(aSize, YES, aScale);
+	}
+
+	if (aNormalBg != nil && aDownBg != nil)
+	{
+		[self.pillButton setBackgroundImage:aNormalBg forState:UIControlStateNormal];
+		[self.pillButton setBackgroundImage:aDownBg forState:UIControlStateHighlighted];
+		self.cachedStoneBgSize = aSize;
+		self.cachedStoneBgScale = aScale;
+		self.usingStoneTextures = aUsedTextures;
+	}
+}
+
+- (void)applyStoneButtonTitlesForActiveCheat:(BOOL)hasActiveCheat
+{
+	[self.pillButton setAttributedTitle:MakeStoneButtonTitle(@"YXmod", NO, hasActiveCheat)
+							   forState:UIControlStateNormal];
+	[self.pillButton setAttributedTitle:MakeStoneButtonTitle(@"YXmod", YES, hasActiveCheat)
+							   forState:UIControlStateHighlighted];
+}
 
 - (void)buildFloatingPill
 {
-	self.pillShadowView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 78, 30)];
+	self.pillShadowView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 74, 30)];
 	self.pillShadowView.backgroundColor = [UIColor clearColor];
 	self.pillShadowView.layer.shadowColor = [UIColor blackColor].CGColor;
-	self.pillShadowView.layer.shadowOpacity = 0.28f;
-	self.pillShadowView.layer.shadowRadius = 8.0f;
-	self.pillShadowView.layer.shadowOffset = CGSizeMake(0, 3);
+	self.pillShadowView.layer.shadowOpacity = 0.24f;
+	self.pillShadowView.layer.shadowRadius = 2.0f;
+	self.pillShadowView.layer.shadowOffset = CGSizeMake(0, 1);
 	[self addSubview:self.pillShadowView];
 
-	UIBlurEffect* aBlur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
-	self.pillBlurView = [[UIVisualEffectView alloc] initWithEffect:aBlur];
-	self.pillBlurView.frame = self.pillShadowView.bounds;
-	self.pillBlurView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-	self.pillBlurView.clipsToBounds = YES;
-	self.pillBlurView.layer.cornerRadius = 15.0f;
-	self.pillBlurView.layer.cornerCurve = kCACornerCurveContinuous;
-	self.pillBlurView.layer.borderWidth = 0.75f;
-	self.pillBlurView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.34].CGColor;
-	[self.pillShadowView addSubview:self.pillBlurView];
+	self.pillButton = [YXStoneEntryButton buttonWithType:UIButtonTypeCustom];
+	self.pillButton.frame = self.pillShadowView.bounds;
+	self.pillButton.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+	self.pillButton.backgroundColor = [UIColor clearColor];
+	self.pillButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentCenter;
+	self.pillButton.contentVerticalAlignment = UIControlContentVerticalAlignmentCenter;
+	self.pillButton.baseTitleInsets = UIEdgeInsetsMake(0.0, 6.0, 1.0, 6.0);
+	self.pillButton.titleLabel.adjustsFontSizeToFitWidth = YES;
+	self.pillButton.titleLabel.minimumScaleFactor = 0.80f;
+	self.pillButton.titleLabel.lineBreakMode = NSLineBreakByClipping;
+	[self.pillButton addTarget:self action:@selector(onPillTapped) forControlEvents:UIControlEventTouchUpInside];
+	[self.pillShadowView addSubview:self.pillButton];
 
-	// Liquid Glass specular highlight gradient
-	self.pillSheenLayer = [CAGradientLayer layer];
-	self.pillSheenLayer.colors = @[
-		(id)[UIColor colorWithWhite:1.0 alpha:0.22].CGColor,
-		(id)[UIColor colorWithWhite:1.0 alpha:0.05].CGColor,
-		(id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor
-	];
-	self.pillSheenLayer.locations = @[@0.0, @0.48, @1.0];
-	self.pillSheenLayer.startPoint = CGPointMake(0.5, 0.0);
-	self.pillSheenLayer.endPoint = CGPointMake(0.5, 1.0);
-	[self.pillBlurView.contentView.layer addSublayer:self.pillSheenLayer];
-
-	self.pillStatusDot = [[UIView alloc] initWithFrame:CGRectMake(9, 12, 6, 6)];
-	self.pillStatusDot.backgroundColor = [UIColor colorWithRed:0.28 green:0.95 blue:0.52 alpha:1.0];
-	self.pillStatusDot.layer.cornerRadius = 3.0f;
-	self.pillStatusDot.layer.shadowColor = [UIColor colorWithRed:0.28 green:0.95 blue:0.52 alpha:1.0].CGColor;
-	self.pillStatusDot.layer.shadowRadius = 4.0f;
-	self.pillStatusDot.layer.shadowOpacity = 0.9f;
+	self.pillStatusDot = [[UIView alloc] initWithFrame:CGRectMake(9, 12, 5, 5)];
+	self.pillStatusDot.backgroundColor = [UIColor colorWithRed:0.32 green:0.98 blue:0.42 alpha:1.0];
+	self.pillStatusDot.layer.cornerRadius = 2.5f;
+	self.pillStatusDot.layer.borderWidth = 0.75f;
+	self.pillStatusDot.layer.borderColor = [UIColor colorWithRed:0.04 green:0.14 blue:0.04 alpha:0.92].CGColor;
+	self.pillStatusDot.layer.shadowColor = [UIColor colorWithRed:0.32 green:0.98 blue:0.42 alpha:1.0].CGColor;
+	self.pillStatusDot.layer.shadowRadius = 2.5f;
+	self.pillStatusDot.layer.shadowOpacity = 0.85f;
 	self.pillStatusDot.layer.shadowOffset = CGSizeZero;
 	self.pillStatusDot.hidden = YES;
 	self.pillStatusDot.userInteractionEnabled = NO;
-	[self.pillBlurView.contentView addSubview:self.pillStatusDot];
+	[self.pillShadowView addSubview:self.pillStatusDot];
 
-	self.pillButton = [UIButton buttonWithType:UIButtonTypeSystem];
-	self.pillButton.frame = self.pillBlurView.contentView.bounds;
-	self.pillButton.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-	[self.pillButton setTitle:@"YXmod" forState:UIControlStateNormal];
-	[self.pillButton setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.96] forState:UIControlStateNormal];
-	self.pillButton.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
-	self.pillButton.titleLabel.adjustsFontSizeToFitWidth = YES;
-	self.pillButton.titleLabel.minimumScaleFactor = 0.85f;
-	[self.pillButton addTarget:self action:@selector(onPillTapped) forControlEvents:UIControlEventTouchUpInside];
-	[self.pillBlurView.contentView addSubview:self.pillButton];
+	self.pillButton.statusDotView = self.pillStatusDot;
+	self.pillButton.baseStatusDotCenter = CGPointMake(11.5, 14.5);
+
+	[self applyStoneButtonTitlesForActiveCheat:NO];
+	if (![self tryLoadStoneButtonTextures])
+	{
+		[self scheduleStoneTextureRefreshIfNeeded];
+	}
+	[self refreshStoneButtonBackgroundIfNeededForce:YES];
 }
 
 - (void)buildBackdropAndCard
@@ -625,7 +1191,7 @@ namespace
 	[super layoutSubviews];
 
 	self.backdropView.frame = self.bounds;
-	self.pillSheenLayer.frame = self.pillBlurView.bounds;
+	[self refreshStoneButtonBackgroundIfNeededForce:NO];
 
 	UIEdgeInsets aSafe = self.safeAreaInsets;
 	CGFloat aSafeW = MAX(280.0f, CGRectGetWidth(self.bounds) - aSafe.left - aSafe.right);
@@ -647,6 +1213,11 @@ namespace
 
 - (void)applyState:(const IOSModMenu::State&)state
 {
+	if (!self.stoneTexturesLoaded && [self tryLoadStoneButtonTextures])
+	{
+		[self refreshStoneButtonBackgroundIfNeededForce:YES];
+	}
+
 	if (!state.mVisible)
 	{
 		if (self.expanded)
@@ -669,7 +1240,7 @@ namespace
 		}
 	}
 
-	// Position the YXmod pill immediately to the left of the in-game top-right Menu button
+	// Position the YXmod stone button immediately to the left of the in-game top-right Menu button
 	UIEdgeInsets aSafe = self.safeAreaInsets;
 	CGFloat aBoundsW = CGRectGetWidth(self.bounds);
 	CGFloat aBoundsH = CGRectGetHeight(self.bounds);
@@ -706,22 +1277,21 @@ namespace
 			self.cachedPillFrame = aTargetFrame;
 			self.hasCachedPillLayout = YES;
 			self.pillShadowView.frame = aTargetFrame;
-			self.pillBlurView.layer.cornerRadius = aTargetFrame.size.height * 0.5f;
-			self.pillSheenLayer.frame = self.pillBlurView.bounds;
-			self.pillStatusDot.center = CGPointMake(11.0f, aTargetFrame.size.height * 0.5f);
+			self.pillButton.baseStatusDotCenter = CGPointMake(11.5, aTargetFrame.size.height * 0.5 - 0.5);
 		}
 	}
 
-	if (self.lastActiveCheat != state.mHasActiveCheat || !self.hasCachedPillLayout)
+	[self refreshStoneButtonBackgroundIfNeededForce:NO];
+
+	if (!self.hasAppliedActiveStyle || self.lastActiveCheat != state.mHasActiveCheat)
 	{
+		self.hasAppliedActiveStyle = YES;
 		self.lastActiveCheat = state.mHasActiveCheat;
 		self.pillStatusDot.hidden = !state.mHasActiveCheat;
-		self.pillButton.contentEdgeInsets = state.mHasActiveCheat
-			? UIEdgeInsetsMake(0, 12, 0, 2)
-			: UIEdgeInsetsZero;
-		self.pillBlurView.layer.borderColor = state.mHasActiveCheat
-			? [UIColor colorWithRed:0.35 green:0.95 blue:0.56 alpha:0.65].CGColor
-			: [UIColor colorWithWhite:1.0 alpha:0.34].CGColor;
+		self.pillButton.baseTitleInsets = state.mHasActiveCheat
+			? UIEdgeInsetsMake(0.0, 16.0, 1.0, 5.0)
+			: UIEdgeInsetsMake(0.0, 6.0, 1.0, 6.0);
+		[self applyStoneButtonTitlesForActiveCheat:(state.mHasActiveCheat ? YES : NO)];
 	}
 
 	// Sync control values only when changed so user interactions stay smooth
@@ -993,6 +1563,7 @@ void Shutdown()
 	auto aCleanup = ^{
 		if (gOverlayView != nil)
 		{
+			[gOverlayView invalidateTextureRefreshTimer];
 			[gOverlayView removeFromSuperview];
 			gOverlayView = nil;
 		}
