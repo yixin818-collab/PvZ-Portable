@@ -23,16 +23,19 @@
 
 #include <algorithm>
 #include <fstream>
+#include <iterator>
 #include <string>
 
 #include "GameButton.h"
 #include "GameSelector.h"
 #include "ChallengeScreen.h"
+#include "SeedChooserScreen.h"
 #include "NewOptionsDialog.h"
 #include "../Board.h"
 #include "../Zombie.h"
 #include "../LawnMower.h"
 #include "../SeedPacket.h"
+#include "../System/PlayerInfo.h"
 #include "../../LawnApp.h"
 #include "../../Resources.h"
 #include "../../ConstEnums.h"
@@ -471,6 +474,93 @@ void ModMenu::HandleNativeAction(IOSModMenu::ActionId theAction, int theIntValue
 		}
 		mApp->PlaySample(Sexy::SOUND_BUTTONCLICK);
 		IOSHaptics::PlayLight();
+		break;
+
+	case IOSModMenu::ActionId::UNLOCK_ALL_SAVE:
+		if (mApp->mPlayerInfo != nullptr)
+		{
+			PlayerInfo* aInfo = mApp->mPlayerInfo;
+
+			// 1. Adventure completed (unlocks all 40 base plants, Almanac, Shop, Mini-games, Puzzle, Survival)
+			aInfo->mFinishedAdventure = std::max<uint32_t>(aInfo->mFinishedAdventure, 1);
+
+			// 2. Dave's Shop: all 8 upgrade plants + Imitater, 10 seed slots, and permanent utility/garden items
+			for (int aItem = static_cast<int>(StoreItem::STORE_ITEM_PLANT_GATLINGPEA);
+				aItem <= static_cast<int>(StoreItem::STORE_ITEM_PLANT_IMITATER);
+				++aItem)
+			{
+				aInfo->mPurchases[aItem] = 1;
+			}
+			aInfo->mPurchases[StoreItem::STORE_ITEM_PACKET_UPGRADE] = std::max<uint32_t>(
+				aInfo->mPurchases[StoreItem::STORE_ITEM_PACKET_UPGRADE], 4);
+			aInfo->mPurchases[StoreItem::STORE_ITEM_POOL_CLEANER] = 1;
+			aInfo->mPurchases[StoreItem::STORE_ITEM_ROOF_CLEANER] = 1;
+			aInfo->mPurchases[StoreItem::STORE_ITEM_FIRSTAID] = 1;
+			aInfo->mPurchases[StoreItem::STORE_ITEM_GOLD_WATERINGCAN] = 1;
+			aInfo->mPurchases[StoreItem::STORE_ITEM_PHONOGRAPH] = 1;
+			aInfo->mPurchases[StoreItem::STORE_ITEM_GARDENING_GLOVE] = 1;
+			aInfo->mPurchases[StoreItem::STORE_ITEM_MUSHROOM_GARDEN] = 1;
+			aInfo->mPurchases[StoreItem::STORE_ITEM_WHEEL_BARROW] = 1;
+			aInfo->mPurchases[StoreItem::STORE_ITEM_STINKY_THE_SNAIL] = 1;
+			aInfo->mPurchases[StoreItem::STORE_ITEM_AQUARIUM_GARDEN] = 1;
+			aInfo->mPurchases[StoreItem::STORE_ITEM_TREE_OF_WISDOM] = 1;
+
+			// 3. Mini-games / Puzzle / Survival modes all unlocked (preserving any higher existing records)
+			aInfo->mHasUnlockedMinigames = 1;
+			aInfo->mHasUnlockedPuzzleMode = 1;
+			aInfo->mHasUnlockedSurvivalMode = 1;
+
+			const int aFirstMode = static_cast<int>(GameMode::GAMEMODE_SURVIVAL_NORMAL_STAGE_1);
+			const int aLastPlayableMode = static_cast<int>(GameMode::GAMEMODE_PUZZLE_I_ZOMBIE_ENDLESS);
+			for (int aMode = aFirstMode; aMode <= aLastPlayableMode; ++aMode)
+			{
+				const int aIdx = aMode - aFirstMode;
+				if (aIdx < 0 || aIdx >= NUM_CHALLENGE_MODES || aIdx >= static_cast<int>(std::size(aInfo->mChallengeRecords)))
+					continue;
+
+				uint32_t aMinRecord = 1;
+				if (aMode >= static_cast<int>(GameMode::GAMEMODE_SURVIVAL_NORMAL_STAGE_1) &&
+					aMode <= static_cast<int>(GameMode::GAMEMODE_SURVIVAL_NORMAL_STAGE_5))
+				{
+					aMinRecord = 5;
+				}
+				else if (aMode >= static_cast<int>(GameMode::GAMEMODE_SURVIVAL_HARD_STAGE_1) &&
+					aMode <= static_cast<int>(GameMode::GAMEMODE_SURVIVAL_HARD_STAGE_5))
+				{
+					aMinRecord = 10;
+				}
+				aInfo->mChallengeRecords[aIdx] = std::max<uint32_t>(aInfo->mChallengeRecords[aIdx], aMinRecord);
+			}
+
+			// 4. Max coins (displays as 999,990) & immediately persist to disk
+			aInfo->mCoins = 99999;
+			aInfo->SaveDetails();
+
+			// Refresh active screens if currently visible
+			if (mApp->mGameSelector)
+			{
+				mApp->mGameSelector->SyncProfile(false);
+			}
+			if (mApp->mChallengeScreen)
+			{
+				mApp->mChallengeScreen->UpdateButtons();
+			}
+			if (aBoard && mApp->mGameScene == GameScenes::SCENE_LEVEL_INTRO && aBoard->mSeedBank && !aBoard->HasConveyorBeltSeedBank())
+			{
+				aBoard->mSeedBank->UpdateWidth();
+			}
+			if (mApp->mSeedChooserScreen)
+			{
+				mApp->mSeedChooserScreen->MarkDirty();
+			}
+
+			mApp->PlaySample(Sexy::SOUND_CHIME);
+			IOSHaptics::PlayMedium();
+		}
+		else
+		{
+			mApp->PlaySample(Sexy::SOUND_BUZZER);
+		}
 		break;
 	}
 }

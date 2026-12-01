@@ -552,6 +552,7 @@ NSAttributedString* MakeStoneButtonTitle(NSString* theTitle, BOOL isHighlighted,
 @property (nonatomic, strong) UIButton* killAllButton;
 @property (nonatomic, strong) UIButton* restoreMowersButton;
 @property (nonatomic, strong) UIButton* instantWinButton;
+@property (nonatomic, strong) UIButton* unlockAllSaveButton;
 
 @property (nonatomic, assign) BOOL hasCachedPillLayout;
 @property (nonatomic, assign) CGRect cachedPillFrame;
@@ -1184,8 +1185,18 @@ namespace
 	UIView* aZombieHealthBarsRow = [self makeSwitchRowWithTitle:@"僵尸血条" action:@selector(onZombieHealthBarsChanged:) outSwitch:&_zombieHealthBarsSwitch];
 	UIView* aDamageNumbersRow = [self makeSwitchRowWithTitle:@"伤害飘字" action:@selector(onDamageNumbersChanged:) outSwitch:&_damageNumbersSwitch];
 	UIView* aUnlockAllRow = [self makeSwitchRowWithTitle:@"解锁全部模式" action:@selector(onUnlockAllChanged:) outSwitch:&_unlockAllSwitch];
+	self.unlockAllSaveButton = [self makeCapsuleButtonWithTitle:@"一键全解锁存档"
+														   tint:[UIColor colorWithRed:0.98 green:0.72 blue:0.18 alpha:1.0]
+														 action:@selector(onUnlockAllSaveTapped)];
 	[self.contentStack addArrangedSubview:[self makeSectionCardWithTitle:@"系统与显示"
-																	rows:@[aHapticsRow, aSharpenRow, aZombieHealthBarsRow, aDamageNumbersRow, aUnlockAllRow]]];
+																	rows:@[
+																		aHapticsRow,
+																		aSharpenRow,
+																		aZombieHealthBarsRow,
+																		aDamageNumbersRow,
+																		aUnlockAllRow,
+																		[self makeActionRowWithButtons:@[self.unlockAllSaveButton]]
+																	]]];
 }
 
 #pragma mark - Layout
@@ -1516,6 +1527,30 @@ namespace
 - (void)onUnlockAllChanged:(UISwitch*)sender
 {
 	[self dispatchAction:IOSModMenu::ActionId::SET_UNLOCK_ALL intVal:(sender.isOn ? 1 : 0) floatVal:0.0f];
+}
+
+- (void)onUnlockAllSaveTapped
+{
+	[self dispatchAction:IOSModMenu::ActionId::UNLOCK_ALL_SAVE intVal:1 floatVal:0.0f];
+
+	if (self.unlockAllSaveButton != nil)
+	{
+		UIColor* aDoneTint = [UIColor colorWithRed:0.24 green:0.86 blue:0.48 alpha:1.0];
+		[self.unlockAllSaveButton setTitle:@"✓ 已全解锁并保存" forState:UIControlStateNormal];
+		self.unlockAllSaveButton.backgroundColor = [aDoneTint colorWithAlphaComponent:0.32];
+		self.unlockAllSaveButton.layer.borderColor = [aDoneTint colorWithAlphaComponent:0.65].CGColor;
+
+		__weak YXModOverlayView* aWeakSelf = self;
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+			YXModOverlayView* aStrongSelf = aWeakSelf;
+			if (aStrongSelf == nil || aStrongSelf.unlockAllSaveButton == nil)
+				return;
+			UIColor* aBaseTint = [UIColor colorWithRed:0.98 green:0.72 blue:0.18 alpha:1.0];
+			[aStrongSelf.unlockAllSaveButton setTitle:@"一键全解锁存档" forState:UIControlStateNormal];
+			aStrongSelf.unlockAllSaveButton.backgroundColor = [aBaseTint colorWithAlphaComponent:0.26];
+			aStrongSelf.unlockAllSaveButton.layer.borderColor = [aBaseTint colorWithAlphaComponent:0.55].CGColor;
+		});
+	}
 }
 
 @end
