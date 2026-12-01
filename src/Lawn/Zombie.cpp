@@ -7618,6 +7618,17 @@ void Zombie::DropShield(unsigned int theDamageFlags)
 	mShieldType = ShieldType::SHIELDTYPE_NONE;
 }
 
+namespace
+{
+	thread_local int gTakeDamageDepth = 0;
+
+	struct ScopedTakeDamageGuard
+	{
+		ScopedTakeDamageGuard() { ++gTakeDamageDepth; }
+		~ScopedTakeDamageGuard() { --gTakeDamageDepth; }
+	};
+}
+
 int Zombie::TakeShieldDamage(int theDamage, unsigned int theDamageFlags)
 {
 	if (!TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_DOESNT_CAUSE_FLASH)))
@@ -7639,6 +7650,10 @@ int Zombie::TakeShieldDamage(int theDamage, unsigned int theDamageFlags)
 	int aDamageActual = std::min(mShieldHealth, theDamage);
 	int aDamageRemaining = theDamage - aDamageActual;
 	mShieldHealth -= aDamageActual;
+	if (gTakeDamageDepth == 0 && aDamageActual > 0 && mBoard != nullptr && !IsDeadOrDying())
+	{
+		mBoard->SpawnDamageFloatText(this, aDamageActual, 0, false);
+	}
 	if (mShieldHealth == 0)
 	{
 		DropShield(theDamageFlags);
@@ -7746,6 +7761,10 @@ int Zombie::TakeHelmDamage(int theDamage, unsigned int theDamageFlags)
 	int aDamageActual = std::min(mHelmHealth, theDamage);
 	int aDamageRemaining = theDamage - aDamageActual;
 	mHelmHealth -= aDamageActual;
+	if (gTakeDamageDepth == 0 && aDamageActual > 0 && mBoard != nullptr && !IsDeadOrDying())
+	{
+		mBoard->SpawnDamageFloatText(this, aDamageActual, 0, false);
+	}
 	if (TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_FREEZE)))
 	{
 		ApplyChill(false);
@@ -7986,6 +8005,15 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags)
 		PlayDeathAnim(theDamageFlags);
 		DropLoot();
 	}
+
+	if (gTakeDamageDepth == 0 && mBoard != nullptr)
+	{
+		const int aBodyDelta = std::max(0, std::max(0, aBodyHealthOrigin) - std::max(0, mBodyHealth));
+		if (aBodyDelta > 0)
+		{
+			mBoard->SpawnDamageFloatText(this, 0, aBodyDelta, false);
+		}
+	}
 }
 
 void Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags)
@@ -7993,27 +8021,45 @@ void Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags)
 	if (mZombiePhase == ZombiePhase::PHASE_JACK_IN_THE_BOX_POPPING || IsDeadOrDying())
 		return;
 
-	int aDamageRemaining = theDamage;
+	const int aBeforeArmor = std::max(0, mHelmHealth) + std::max(0, mShieldHealth);
+	const int aBeforeBody = std::max(0, mBodyHealth);
 
-	if (IsFlying())
 	{
-		aDamageRemaining = TakeFlyingDamage(aDamageRemaining, theDamageFlags);
-	}
-	if (aDamageRemaining > 0 && mShieldType != ShieldType::SHIELDTYPE_NONE && !TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_BYPASSES_SHIELD)))
-	{
-		aDamageRemaining = TakeShieldDamage(aDamageRemaining, theDamageFlags);
-		if (TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_HITS_SHIELD_AND_BODY)))
+		ScopedTakeDamageGuard aDamageGuard;
+		int aDamageRemaining = theDamage;
+
+		if (IsFlying())
 		{
-			aDamageRemaining = theDamage;
+			aDamageRemaining = TakeFlyingDamage(aDamageRemaining, theDamageFlags);
+		}
+		if (aDamageRemaining > 0 && mShieldType != ShieldType::SHIELDTYPE_NONE && !TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_BYPASSES_SHIELD)))
+		{
+			aDamageRemaining = TakeShieldDamage(aDamageRemaining, theDamageFlags);
+			if (TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_HITS_SHIELD_AND_BODY)))
+			{
+				aDamageRemaining = theDamage;
+			}
+		}
+		if (aDamageRemaining > 0 && mHelmType != HelmType::HELMTYPE_NONE)
+		{
+			aDamageRemaining = TakeHelmDamage(aDamageRemaining, theDamageFlags);
+		}
+		if (aDamageRemaining > 0)
+		{
+			TakeBodyDamage(aDamageRemaining, theDamageFlags);
 		}
 	}
-	if (aDamageRemaining > 0 && mHelmType != HelmType::HELMTYPE_NONE)
+
+	if (mBoard != nullptr)
 	{
-		aDamageRemaining = TakeHelmDamage(aDamageRemaining, theDamageFlags);
-	}
-	if (aDamageRemaining > 0)
-	{
-		TakeBodyDamage(aDamageRemaining, theDamageFlags);
+		const int aAfterArmor = std::max(0, mHelmHealth) + std::max(0, mShieldHealth);
+		const int aAfterBody = std::max(0, mBodyHealth);
+		const int aArmorDelta = std::max(0, aBeforeArmor - aAfterArmor);
+		const int aBodyDelta = std::max(0, aBeforeBody - aAfterBody);
+		if (aArmorDelta + aBodyDelta > 0)
+		{
+			mBoard->SpawnDamageFloatText(this, aArmorDelta, aBodyDelta, false);
+		}
 	}
 }
 
@@ -8688,6 +8734,16 @@ void Zombie::ApplyBurn()
 	{
 		TakeDamage(1800, 18U);
 		return;
+	}
+
+	if (!IsDeadOrDying() && mBoard != nullptr)
+	{
+		const int aArmorDelta = std::max(0, mHelmHealth) + std::max(0, mShieldHealth);
+		const int aBodyDelta = std::max(0, mBodyHealth);
+		if (aArmorDelta + aBodyDelta > 0)
+		{
+			mBoard->SpawnDamageFloatText(this, aArmorDelta, aBodyDelta, true);
+		}
 	}
 
 	if (mZombieType == ZombieType::ZOMBIE_SQUASH_HEAD && !mHasHead)

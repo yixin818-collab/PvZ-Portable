@@ -37,6 +37,7 @@ namespace ModMenuConfig
 	extern bool gFastAttack;
 	extern bool gFreezeZombies;
 	extern bool gShowZombieHealthBars;
+	extern bool gShowDamageNumbers;
 	extern bool gUnlockAllModes;
 
 	// Lightweight INI persistence in the app writable user directory (modmenu.ini)

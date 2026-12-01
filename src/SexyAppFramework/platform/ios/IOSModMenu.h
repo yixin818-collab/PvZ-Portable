@@ -45,6 +45,7 @@ enum class ActionId
 	SET_HAPTICS,
 	SET_SHARPEN,
 	SET_SHOW_ZOMBIE_HEALTH_BARS,
+	SET_SHOW_DAMAGE_NUMBERS,
 	SET_UNLOCK_ALL
 };
 
@@ -69,6 +70,7 @@ struct State
 	bool mHaptics = true;
 	bool mSharpen = true;
 	bool mShowZombieHealthBars = true;
+	bool mShowDamageNumbers = true;
 	bool mUnlockAll = false;
 	float mSpeedMultiplier = 1.0f;
 };

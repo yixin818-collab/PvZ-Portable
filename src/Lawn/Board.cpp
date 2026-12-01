@@ -57,6 +57,7 @@
 #include "widget/WidgetManager.h"
 #include "sound/SoundInstance.h"
 #include <cmath>
+#include <cstdio>
 
 //#define SEXY_PERF_ENABLED
 #include "misc/PerfTimer.h"
@@ -1343,6 +1344,7 @@ void Board::InitLevel()
 {
 	mMainCounter = 0;
 	mBoardUpdateCounter = 0;
+	ClearDamageFloatTexts();
 	mEnableGraveStones = false;
 	mSodPosition = 0;
 	mPrevBoardResult = mApp->mBoardResult;
@@ -6033,6 +6035,7 @@ void Board::UpdateGame()
 		return;
 
 	mMainCounter++;
+	UpdateDamageFloatTexts();
 	UpdateSunSpawning();
 	UpdateZombieSpawning();
 	UpdateIce();
@@ -6850,6 +6853,7 @@ void Board::DrawGameObjects(Graphics* g)
 
 		case RenderObjectType::RENDER_ITEM_TOP_UI:
 			DrawZombieHealthBars(g);
+			DrawDamageFloatTexts(g);
 			DrawUITop(g);
 			break;
 
@@ -7025,6 +7029,264 @@ void Board::DrawZombieHealthBars(Graphics* g)
 	}
 
 	g->SetColor(aSavedColor);
+}
+
+void Board::ClearDamageFloatTexts()
+{
+	for (DamageFloatText& aItem : mDamageFloatTexts)
+	{
+		aItem.mActive = false;
+	}
+	mDamageFloatSpawnSeq = 0;
+}
+
+void Board::SpawnDamageFloatText(Zombie* theZombie, int theArmorDamage, int theBodyDamage, bool theForceLethalStyle)
+{
+	if (!ModMenuConfig::gShowDamageNumbers)
+		return;
+
+	if (theZombie == nullptr || mApp == nullptr || mApp->mGameScene != GameScenes::SCENE_PLAYING)
+		return;
+
+	if (theZombie->mFromWave == Zombie::ZOMBIE_WAVE_CUTSCENE || theZombie->mFromWave == Zombie::ZOMBIE_WAVE_UI)
+		return;
+
+	const int aArmorDamage = std::max(0, theArmorDamage);
+	const int aBodyDamage = std::max(0, theBodyDamage);
+	const int aTotalDamage = aArmorDamage + aBodyDamage;
+	if (aTotalDamage <= 0)
+		return;
+
+	DamageFloatType aType = DamageFloatType::DAMAGE_FLOAT_NORMAL;
+	if (theForceLethalStyle || aTotalDamage >= 400)
+	{
+		aType = DamageFloatType::DAMAGE_FLOAT_LETHAL;
+	}
+	else if (aArmorDamage > aBodyDamage)
+	{
+		aType = DamageFloatType::DAMAGE_FLOAT_ARMOR;
+	}
+	else if (aTotalDamage >= 80)
+	{
+		aType = DamageFloatType::DAMAGE_FLOAT_HEAVY;
+	}
+
+	const ZombieID aZombieID = ZombieGetID(theZombie);
+
+	// Anti-clutter combo merge: merge same-zombie, same-type hits within 100ms (10 ticks at 100Hz)
+	constexpr uint32_t kMergeWindowTicks = 10;
+	if (aZombieID != ZombieID::ZOMBIEID_NULL)
+	{
+		for (DamageFloatText& aSlot : mDamageFloatTexts)
+		{
+			if (!aSlot.mActive || aSlot.mZombieID != aZombieID || aSlot.mType != aType)
+				continue;
+
+			if (mBoardUpdateCounter >= aSlot.mLastHitTick &&
+				(mBoardUpdateCounter - aSlot.mLastHitTick) <= kMergeWindowTicks)
+			{
+				aSlot.mDamage += aTotalDamage;
+				aSlot.mAge = std::min(aSlot.mAge * 0.35f, 0.06f);
+				aSlot.mPopTimer = 0.0f;
+				aSlot.mLastHitTick = mBoardUpdateCounter;
+				return;
+			}
+		}
+	}
+
+	// Acquire an inactive slot, or evict the oldest active slot when full
+	DamageFloatText* aTarget = nullptr;
+	uint32_t aOldestOrder = UINT32_MAX;
+	for (DamageFloatText& aSlot : mDamageFloatTexts)
+	{
+		if (!aSlot.mActive)
+		{
+			aTarget = &aSlot;
+			break;
+		}
+		if (aTarget == nullptr || aSlot.mSpawnOrder < aOldestOrder)
+		{
+			aTarget = &aSlot;
+			aOldestOrder = aSlot.mSpawnOrder;
+		}
+	}
+
+	if (aTarget == nullptr)
+		return;
+
+	const Rect aRect = theZombie->GetZombieRect();
+	const float aJitterX = RandRangeFloat(-6.0f, 6.0f);
+	const float aSpawnX = static_cast<float>(aRect.mX) + static_cast<float>(aRect.mWidth) * 0.5f + aJitterX;
+	const float aSpawnY = std::max(static_cast<float>(aRect.mY) - 12.0f, 18.0f);
+
+	aTarget->mActive = true;
+	aTarget->mZombieID = aZombieID;
+	aTarget->mX = aSpawnX;
+	aTarget->mY = aSpawnY;
+	aTarget->mBaseY = aSpawnY;
+	aTarget->mDamage = aTotalDamage;
+	aTarget->mType = aType;
+	aTarget->mAge = 0.0f;
+	aTarget->mDuration = (aType == DamageFloatType::DAMAGE_FLOAT_LETHAL) ? 0.56f : 0.50f;
+	aTarget->mPopTimer = 0.0f;
+	aTarget->mLastHitTick = mBoardUpdateCounter;
+	aTarget->mSpawnOrder = ++mDamageFloatSpawnSeq;
+}
+
+void Board::UpdateDamageFloatTexts()
+{
+	constexpr float kDeltaTime = 0.01f;
+	constexpr float kFloatDistance = 18.0f;
+
+	for (DamageFloatText& aItem : mDamageFloatTexts)
+	{
+		if (!aItem.mActive)
+			continue;
+
+		aItem.mAge += kDeltaTime;
+		aItem.mPopTimer += kDeltaTime;
+		if (aItem.mAge >= aItem.mDuration)
+		{
+			aItem.mActive = false;
+			continue;
+		}
+
+		const float aProgress = std::clamp(aItem.mAge / aItem.mDuration, 0.0f, 1.0f);
+		const float aInv = 1.0f - aProgress;
+		const float aEaseOut = 1.0f - aInv * aInv;
+		aItem.mY = aItem.mBaseY - kFloatDistance * aEaseOut;
+	}
+}
+
+void Board::DrawDamageFloatTexts(Graphics* g)
+{
+	if (!ModMenuConfig::gShowDamageNumbers)
+		return;
+
+	if (mApp == nullptr || mApp->mGameScene != GameScenes::SCENE_PLAYING)
+		return;
+
+	_Font* aFont = Sexy::FONT_CONTINUUMBOLD14;
+	float aBaseScale = 0.78f;
+	if (aFont == nullptr)
+	{
+		aFont = Sexy::FONT_DWARVENTODCRAFT12;
+		aBaseScale = 0.85f;
+	}
+	if (aFont == nullptr)
+	{
+		aFont = Sexy::FONT_PICO129;
+		aBaseScale = 1.0f;
+	}
+	if (aFont == nullptr)
+		return;
+
+	int aVisibleLeft = 0;
+	int aVisibleRight = mWidth;
+	if (Sexy::IsWidescreenBattleMode())
+	{
+		const Sexy::DisplayMetrics& aMetrics = Sexy::GetDisplayMetrics();
+		aVisibleLeft = static_cast<int>(std::floor(aMetrics.mViewLeft)) - mX;
+		aVisibleRight = static_cast<int>(std::ceil(aMetrics.mViewLeft + aMetrics.mViewWidth)) - mX;
+	}
+
+	// Save Graphics state on stack (zero heap allocation)
+	_Font* const aSavedFont = g->GetFont();
+	const Color aSavedColor = g->GetColor();
+	const float aSavedScaleX = g->mScaleX;
+	const float aSavedScaleY = g->mScaleY;
+	const float aSavedScaleOrigX = g->mScaleOrigX;
+	const float aSavedScaleOrigY = g->mScaleOrigY;
+	const bool aSavedLinearBlend = g->GetLinearBlend();
+	const bool aSavedFastStretch = g->GetFastStretch();
+
+	g->SetFont(aFont);
+	g->SetLinearBlend(true);
+	g->SetFastStretch(false);
+
+	const int aAscent = aFont->GetAscent();
+
+	for (const DamageFloatText& aItem : mDamageFloatTexts)
+	{
+		if (!aItem.mActive || aItem.mDamage <= 0)
+			continue;
+
+		if (aItem.mX + 40.0f < static_cast<float>(aVisibleLeft) ||
+			aItem.mX - 40.0f > static_cast<float>(aVisibleRight))
+			continue;
+
+		const float aProgress = std::clamp(aItem.mAge / aItem.mDuration, 0.0f, 1.0f);
+		float aAlphaFactor = 1.0f;
+		if (aProgress > 0.6f)
+		{
+			aAlphaFactor = std::clamp((1.0f - aProgress) / 0.4f, 0.0f, 1.0f);
+		}
+
+		const int aTextAlpha = static_cast<int>(std::round(255.0f * aAlphaFactor));
+		if (aTextAlpha <= 2)
+			continue;
+		const int aShadowAlpha = static_cast<int>(std::round(190.0f * aAlphaFactor));
+
+		Color aTextColor(255, 255, 255, aTextAlpha);
+		float aTierScale = 1.0f;
+		switch (aItem.mType)
+		{
+		case DamageFloatType::DAMAGE_FLOAT_ARMOR:
+			aTextColor = Color(110, 200, 255, aTextAlpha);
+			aTierScale = 1.0f;
+			break;
+		case DamageFloatType::DAMAGE_FLOAT_HEAVY:
+			aTextColor = Color(255, 195, 40, aTextAlpha);
+			aTierScale = 1.10f;
+			break;
+		case DamageFloatType::DAMAGE_FLOAT_LETHAL:
+			aTextColor = Color(255, 75, 55, aTextAlpha);
+			aTierScale = 1.16f;
+			break;
+		case DamageFloatType::DAMAGE_FLOAT_NORMAL:
+		default:
+			aTextColor = Color(255, 255, 255, aTextAlpha);
+			aTierScale = 1.0f;
+			break;
+		}
+
+		// Subtle 70ms pop-in bounce: 1.12x -> 1.0x
+		const float aPopT = std::clamp(aItem.mPopTimer / 0.07f, 0.0f, 1.0f);
+		const float aPopInv = 1.0f - aPopT;
+		const float aPopScale = 1.0f + 0.12f * aPopInv * aPopInv;
+		const float aFinalScale = aBaseScale * aTierScale * aPopScale;
+
+		char aNumBuf[16];
+		const int aLen = std::snprintf(aNumBuf, sizeof(aNumBuf), "%d", aItem.mDamage);
+		if (aLen <= 0)
+			continue;
+		const std::string_view aText(aNumBuf, static_cast<size_t>(std::min<int>(aLen, static_cast<int>(sizeof(aNumBuf) - 1))));
+
+		const int aTextW = aFont->StringWidth(aText);
+		const int aDrawX = static_cast<int>(std::round(aItem.mX - static_cast<float>(aTextW) * 0.5f));
+		const int aDrawY = static_cast<int>(std::round(aItem.mY + static_cast<float>(aAscent) * 0.5f));
+
+		g->SetScale(aFinalScale, aFinalScale, aItem.mX, aItem.mY);
+
+		if (aShadowAlpha > 1)
+		{
+			g->SetColor(Color(0, 0, 0, aShadowAlpha));
+			g->DrawString(aText, aDrawX + 1, aDrawY + 1);
+		}
+
+		g->SetColor(aTextColor);
+		g->DrawString(aText, aDrawX, aDrawY);
+	}
+
+	// Restore Graphics state without heap allocations
+	g->SetFont(aSavedFont);
+	g->SetColor(aSavedColor);
+	g->mScaleX = aSavedScaleX;
+	g->mScaleY = aSavedScaleY;
+	g->mScaleOrigX = aSavedScaleOrigX;
+	g->mScaleOrigY = aSavedScaleOrigY;
+	g->SetLinearBlend(aSavedLinearBlend);
+	g->SetFastStretch(aSavedFastStretch);
 }
 
 bool Board::HasProgressMeter()

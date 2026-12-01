@@ -544,6 +544,7 @@ NSAttributedString* MakeStoneButtonTitle(NSString* theTitle, BOOL isHighlighted,
 @property (nonatomic, strong) UISwitch* hapticsSwitch;
 @property (nonatomic, strong) UISwitch* sharpenSwitch;
 @property (nonatomic, strong) UISwitch* zombieHealthBarsSwitch;
+@property (nonatomic, strong) UISwitch* damageNumbersSwitch;
 @property (nonatomic, strong) UISwitch* unlockAllSwitch;
 @property (nonatomic, strong) UISegmentedControl* speedSegment;
 
@@ -1181,9 +1182,10 @@ namespace
 	UIView* aHapticsRow = [self makeSwitchRowWithTitle:@"触感震动" action:@selector(onHapticsChanged:) outSwitch:&_hapticsSwitch];
 	UIView* aSharpenRow = [self makeSwitchRowWithTitle:@"画面锐化" action:@selector(onSharpenChanged:) outSwitch:&_sharpenSwitch];
 	UIView* aZombieHealthBarsRow = [self makeSwitchRowWithTitle:@"僵尸血条" action:@selector(onZombieHealthBarsChanged:) outSwitch:&_zombieHealthBarsSwitch];
+	UIView* aDamageNumbersRow = [self makeSwitchRowWithTitle:@"伤害飘字" action:@selector(onDamageNumbersChanged:) outSwitch:&_damageNumbersSwitch];
 	UIView* aUnlockAllRow = [self makeSwitchRowWithTitle:@"解锁全部模式" action:@selector(onUnlockAllChanged:) outSwitch:&_unlockAllSwitch];
 	[self.contentStack addArrangedSubview:[self makeSectionCardWithTitle:@"系统与显示"
-																	rows:@[aHapticsRow, aSharpenRow, aZombieHealthBarsRow, aUnlockAllRow]]];
+																	rows:@[aHapticsRow, aSharpenRow, aZombieHealthBarsRow, aDamageNumbersRow, aUnlockAllRow]]];
 }
 
 #pragma mark - Layout
@@ -1306,6 +1308,7 @@ namespace
 	if (self.hapticsSwitch.isOn != state.mHaptics) [self.hapticsSwitch setOn:state.mHaptics animated:NO];
 	if (self.sharpenSwitch.isOn != state.mSharpen) [self.sharpenSwitch setOn:state.mSharpen animated:NO];
 	if (self.zombieHealthBarsSwitch.isOn != state.mShowZombieHealthBars) [self.zombieHealthBarsSwitch setOn:state.mShowZombieHealthBars animated:NO];
+	if (self.damageNumbersSwitch.isOn != state.mShowDamageNumbers) [self.damageNumbersSwitch setOn:state.mShowDamageNumbers animated:NO];
 	if (self.unlockAllSwitch.isOn != state.mUnlockAll) [self.unlockAllSwitch setOn:state.mUnlockAll animated:NO];
 
 	NSInteger aTargetSpeedIdx = SpeedToSegmentIndex(state.mSpeedMultiplier);
@@ -1503,6 +1506,11 @@ namespace
 - (void)onZombieHealthBarsChanged:(UISwitch*)sender
 {
 	[self dispatchAction:IOSModMenu::ActionId::SET_SHOW_ZOMBIE_HEALTH_BARS intVal:(sender.isOn ? 1 : 0) floatVal:0.0f];
+}
+
+- (void)onDamageNumbersChanged:(UISwitch*)sender
+{
+	[self dispatchAction:IOSModMenu::ActionId::SET_SHOW_DAMAGE_NUMBERS intVal:(sender.isOn ? 1 : 0) floatVal:0.0f];
 }
 
 - (void)onUnlockAllChanged:(UISwitch*)sender

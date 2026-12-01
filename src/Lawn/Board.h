@@ -249,6 +249,34 @@ public:
 	uint32_t						mPottedPlantsCollected;
 	uint32_t						mChocolateCollected;
 
+	enum class DamageFloatType : uint8_t
+	{
+		DAMAGE_FLOAT_ARMOR = 0,
+		DAMAGE_FLOAT_NORMAL,
+		DAMAGE_FLOAT_HEAVY,
+		DAMAGE_FLOAT_LETHAL
+	};
+
+	struct DamageFloatText
+	{
+		bool			mActive = false;
+		ZombieID		mZombieID = ZombieID::ZOMBIEID_NULL;
+		float			mX = 0.0f;
+		float			mY = 0.0f;
+		float			mBaseY = 0.0f;
+		int32_t			mDamage = 0;
+		DamageFloatType	mType = DamageFloatType::DAMAGE_FLOAT_NORMAL;
+		float			mAge = 0.0f;
+		float			mDuration = 0.50f;
+		float			mPopTimer = 0.0f;
+		uint32_t		mLastHitTick = 0;
+		uint32_t		mSpawnOrder = 0;
+	};
+
+	static constexpr int			MAX_DAMAGE_FLOAT_TEXTS = 64;
+	DamageFloatText					mDamageFloatTexts[MAX_DAMAGE_FLOAT_TEXTS];
+	uint32_t						mDamageFloatSpawnSeq = 0;
+
 public:
 	Board(LawnApp* theApp);
 	~Board() override;
@@ -257,6 +285,10 @@ public:
 	int								CountSunBeingCollected();
 	void							DrawGameObjects(Graphics* g);
 	void							DrawZombieHealthBars(Graphics* g);
+	void							ClearDamageFloatTexts();
+	void							SpawnDamageFloatText(Zombie* theZombie, int theArmorDamage, int theBodyDamage, bool theForceLethalStyle = false);
+	void							UpdateDamageFloatTexts();
+	void							DrawDamageFloatTexts(Graphics* g);
 	void							ClearCursor();
 	bool					AreEnemyZombiesOnScreen();
 	LawnMower*						FindLawnMowerInRow(int theRow);
